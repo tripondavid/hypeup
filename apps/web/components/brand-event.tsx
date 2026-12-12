@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Check } from "@phosphor-icons/react";
-import type { BlindOffer, Campaign, Influencer, Submission, SuggestedInfluencer } from "@contracts/types";
+import type { BlindOffer, Campaign, Influencer, Submission, SuggestedInfluencer, VerifiedAccount } from "@contracts/types";
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/errors";
 import { cents, count, day, eur, moment, percent, PLATFORM, submissionState } from "@/lib/format";
@@ -122,7 +122,16 @@ function Influencers({ event, onChange }: { event: Campaign; onChange: () => voi
   </section>;
 }
 
-function Person({ row: { influencer, reasons, score }, event, offer, onOffer, onChange }: {
+/** Accounts the creator connected with TikTok or YouTube sign-in: handle and audience come from the platform. */
+function Verified({ accounts }: { accounts?: VerifiedAccount[] }) {
+  if (!accounts?.length) return null;
+  return <span className="row">{accounts.map(account => <Badge key={account.platform} tone="good">
+    ✓ Verified {account.platform === "TIKTOK" ? "TikTok" : "YouTube"} {account.handle}
+    {account.audience != null && ` · ${count(account.audience)} ${account.platform === "TIKTOK" ? "followers" : "subscribers"}`}
+  </Badge>)}</span>;
+}
+
+function Person({ row: { influencer, reasons, score, verified }, event, offer, onOffer, onChange }: {
   row: SuggestedInfluencer; event: Campaign; offer?: BlindOffer; onOffer: () => void; onChange: () => void;
 }) {
   const { busy, message, run } = useAction();
@@ -131,6 +140,7 @@ function Person({ row: { influencer, reasons, score }, event, offer, onOffer, on
     <Avatar influencer={influencer} />
     <div className="main">
       <button className="text-button" onClick={() => setProfile(true)}>{influencer.handle} · View profile</button> <span className="muted">{PLATFORM[influencer.platform]} · {count(influencer.followers)} followers · {count(influencer.avgViews)} views on average</span>
+      {verified?.length ? <div style={{ marginTop: 6 }}><Verified accounts={verified} /></div> : null}
       <div className="chips" style={{ marginTop: 6 }}>{reasons.map(reason => <span className="chip" key={reason}>{reason}</span>)}</div>
     </div>
     <span className="row">
@@ -140,11 +150,11 @@ function Person({ row: { influencer, reasons, score }, event, offer, onOffer, on
       {(!offer || offer.status === "DECLINED" || offer.status === "WITHDRAWN") && event.status === "OPEN" && <button className="button" onClick={onOffer}>Send offer</button>}
       {message && <span className="error" role="alert">{message}</span>}
     </span>
-    {profile && <CreatorProfile person={influencer} onClose={() => setProfile(false)} />}
+    {profile && <CreatorProfile person={influencer} verified={verified} onClose={() => setProfile(false)} />}
   </li>;
 }
 
-function CreatorProfile({ person, onClose }: { person: Influencer; onClose: () => void }) {
+function CreatorProfile({ person, verified, onClose }: { person: Influencer; verified?: VerifiedAccount[]; onClose: () => void }) {
   const { data, error, reload } = useLoad(async () => {
     const events = await api.campaigns(true);
     const results = await Promise.allSettled(events.map(event => api.submissions(event.id)));
@@ -157,6 +167,7 @@ function CreatorProfile({ person, onClose }: { person: Influencer; onClose: () =
     <div className="row creator-profile"><Avatar influencer={person} />
       <div><strong>{PLATFORM[person.platform]} · {person.zone}</strong><p className="muted">{person.tags.join(" · ")}</p></div>
     </div>
+    {verified?.length ? <Verified accounts={verified} /> : <p className="muted">No connected TikTok or YouTube account yet: these numbers are from the creator’s profile.</p>}
     <dl className="figures">
       <div className="figure"><strong>{count(person.followers)}</strong><span>followers</span></div>
       <div className="figure"><strong>{count(person.avgViews)}</strong><span>avg. views</span></div>

@@ -356,8 +356,16 @@ export interface InfluencerAnalytics {
 }
 
 // Pillar III suggestion results (see api.md).
+// A social account the creator connected with OAuth (fork): handle and audience come from the platform itself.
+export interface VerifiedAccount {
+  platform: "TIKTOK" | "YOUTUBE";
+  handle: string; // "@name"
+  audience?: number; // TikTok followers or YouTube subscribers; omitted when hidden
+}
+
 export interface SuggestedInfluencer {
   influencer: Influencer;
   score: number; // 0..1
   reasons: string[]; // e.g. ["3 of 4 tags", "Bucharest", "6.1% engagement"]
+  verified?: VerifiedAccount[]; // connected TikTok / YouTube, shown to brands
 }

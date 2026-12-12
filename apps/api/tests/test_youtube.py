@@ -110,3 +110,21 @@ def test_one_channel_one_profile(tmp_path, monkeypatch):
     connect(client, "usr_inf_andrei")
     r, _ = connect(client, "usr_inf_vlad")
     assert r.headers["location"].endswith("youtube=error&reason=already_connected")
+
+
+def test_brands_see_verified_accounts_in_suggestions(tmp_path, monkeypatch):
+    from .test_oauth import TIKTOK, FakeTikTok, connect as connect_tiktok
+    from hypeup_api import tiktok
+    client, _ = make(tmp_path, **GOOGLE, **{k: v for k, v in TIKTOK.items() if k != "web_app_url"})
+    use(monkeypatch, FakeGoogle())
+    connect(client)  # YouTube first: both clients share the httpx module, so each fake is swapped in for its own step
+    fake_tt = FakeTikTok()
+    monkeypatch.setattr(tiktok.httpx, "post", fake_tt.post)
+    monkeypatch.setattr(tiktok.httpx, "get", fake_tt.get)
+    connect_tiktok(client)
+    rows = client.get("/campaigns/cmp_sunwave_volt/suggested-influencers", headers=auth(client, "usr_brand_volt")).json()
+    andrei = next(r for r in rows if r["influencer"]["id"] == "inf_andrei_tiktok")
+    assert sorted((v["platform"], v["handle"], v["audience"]) for v in andrei["verified"]) == [
+        ("TIKTOK", "@andrei.real", 190000), ("YOUTUBE", "@andreivibes", 12400)]
+    assert all(r["verified"] == [] for r in rows if r["influencer"]["id"] != "inf_andrei_tiktok")
+    assert "token" not in str(andrei).lower()

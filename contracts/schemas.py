@@ -535,7 +535,15 @@ class InfluencerAnalytics(BaseModel):
     timeline: List[TimelinePoint]  # one point per day, oldest first (same days/campaignId filters as the brand page)
 
 
+class VerifiedAccount(BaseModel):
+    """A social account the creator connected with OAuth (fork): the handle and audience come from the platform itself."""
+    platform: Literal["TIKTOK", "YOUTUBE"]
+    handle: str  # "@name"
+    audience: Optional[Count] = None  # TikTok followers or YouTube subscribers; None when the platform hides it
+
+
 class SuggestedInfluencer(BaseModel):
     influencer: Influencer
     score: Ratio
     reasons: List[str]  # e.g. ["3 of 4 tags", "Bucharest", "6.1% engagement"]
+    verified: List[VerifiedAccount] = Field(default_factory=list)  # connected TikTok / YouTube, shown to brands

@@ -7,7 +7,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field, ValidationError
 
-from contracts.schemas import TAGS, Campaign, Influencer, SuggestedInfluencer, Tag, User
+from contracts.schemas import TAGS, Campaign, Influencer, SuggestedInfluencer, Tag, User, VerifiedAccount
 
 from . import worker
 from .auth import brand_user, get_store
@@ -96,4 +96,28 @@ def rank(campaign: Campaign, influencers: list[Influencer], limit: int) -> list[
 def suggested_influencers(campaign_id: str, limit: int = Query(default=10, ge=1, le=50), user: User = Depends(brand_user),
                           store: Store = Depends(get_store)) -> list[SuggestedInfluencer]:
     campaign = owned_campaign(store, campaign_id, user)
-    return rank(campaign, store.list_influencers(), limit)
+    rows = rank(campaign, store.list_influencers(), limit)
+    accounts = verified_accounts(store, [row.influencer.id for row in rows])
+    return [row.model_copy(update={"verified": accounts.get(row.influencer.id, [])}) for row in rows]
+
+
+def verified_accounts(store: Store, influencer_ids: list[str]) -> dict[str, list[VerifiedAccount]]:
+    """Connected TikTok and YouTube accounts (fork OAuth tables): public handle and audience only, never tokens.
+    Connecting is the creator's choice, and both Connect panels tell them brands will see these numbers."""
+    if not influencer_ids:
+        return {}
+    marks = ",".join("?" * len(influencer_ids))
+    found: dict[str, list[VerifiedAccount]] = {}
+    with store.conn() as c:
+        for r in c.execute(f"SELECT influencer_id, username, followers FROM social_accounts WHERE platform = 'TIKTOK' "
+                           f"AND influencer_id IN ({marks})", influencer_ids):
+            if r["username"]:
+                found.setdefault(r["influencer_id"], []).append(
+                    VerifiedAccount(platform="TIKTOK", handle=f"@{r['username']}", audience=r["followers"]))
+        for r in c.execute(f"SELECT influencer_id, handle, title, subscribers FROM youtube_accounts "
+                           f"WHERE influencer_id IN ({marks})", influencer_ids):
+            handle = r["handle"] or r["title"]
+            if handle:
+                found.setdefault(r["influencer_id"], []).append(VerifiedAccount(
+                    platform="YOUTUBE", handle=handle, audience=r["subscribers"]))
+    return found
