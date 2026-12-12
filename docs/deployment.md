@@ -63,7 +63,7 @@ Each step that uses the Railway, Vercel or TikTok credentials is done by, or wit
 
 With `METRICS_SOURCE=tiktok`, the views rule reads the post's real views through the influencer's connected account (access tokens are refreshed automatically; TikTok rotates the refresh token every time, and the new one is stored).
 
-The web app needs one button ("Connect TikTok") on the influencer page that calls `/oauth/tiktok/start` and goes to `authorizeUrl`, plus a message for the `?tiktok=` result. That is Dorian's lane on `main`; in the fork it can be added for testing.
+[2026-12-12 15:58] [@david] Built in the fork's web app: a **TikTok account** panel on the influencer's Events page (TikTok profiles only) with Connect / Disconnect, the connected username and followers, and messages for every `?tiktok=` result (connected, cancelled, expired link, already connected elsewhere, TikTok error). Offline mode says connecting needs the live server. Tested locally with a fake connection; a real one needs the TikTok app keys and the deployed https callback. On `main` this belongs to Dorian's lane.
 
 **To verify on the first real login** (TikTok's docs blocked automated reading of these pages): the token endpoint URL and form fields (`tiktok.TOKEN_URL`), whether PKCE is required for web, and whether `video/list` returns `view_count`, `like_count`, `comment_count` (`tiktok.VIDEO_FIELDS`). All are in one file, `apps/api/hypeup_api/tiktok.py`.
 

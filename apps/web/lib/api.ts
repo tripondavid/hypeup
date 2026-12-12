@@ -9,6 +9,11 @@ export type NewCampaign = Pick<Campaign, "title" | "description" | "websiteUrl" 
   | "maxVideosPerInfluencer" | "payoutPerVideoEur" | "endsAt"> & { rules: CampaignRules };
 export type NewSubmission = { campaignId: string; platform: SocialPlatform; caption: string; postUrl?: string; offerId?: string };
 export type NewOffer = { campaignId: string; influencerId: string; offeredPayoutEur: number; message: string };
+/** A connected TikTok account (fork experiment, see docs/deployment.md). Tokens never reach the browser. */
+export type TikTokConnection = {
+  connected: boolean; username?: string; displayName?: string; avatarUrl?: string; followers?: number; likes?: number;
+  videoCount?: number; isVerified?: boolean; connectedAt?: string;
+};
 
 /** Every screen talks to this. Routes: contracts/api.md. */
 export interface Api {
@@ -36,6 +41,10 @@ export interface Api {
   makeClips(footageId: string, mode: ClipMode): Promise<EventClip[]>;
   clips(campaignId: string): Promise<EventClip[]>;
   editClip(id: string, change: { hookText: string }): Promise<EventClip>;
+  tiktokStatus(): Promise<TikTokConnection>;
+  /** Where to send the browser to approve on TikTok. */
+  tiktokStart(): Promise<{ authorizeUrl: string }>;
+  tiktokDisconnect(): Promise<TikTokConnection>;
 }
 
 const BASE = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
@@ -109,6 +118,9 @@ const httpApi: Api = {
   makeClips: (key, mode) => call("POST", `/footage/${id(key)}/clips`, { mode }),
   clips: key => call("GET", `/campaigns/${id(key)}/clips`),
   editClip: (key, change) => call("PATCH", `/clips/${id(key)}`, change),
+  tiktokStatus: () => call("GET", "/oauth/tiktok/status"),
+  tiktokStart: () => call("GET", "/oauth/tiktok/start"),
+  tiktokDisconnect: () => call("DELETE", "/oauth/tiktok"),
 };
 
 export const api: Api = isMock ? new MockApi(() => readSession()?.token) : httpApi;

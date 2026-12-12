@@ -2,7 +2,7 @@ import {
   RULE_KEYS, type AuditScorecard, type Campaign, type EventClip, type RuleCheckResult, type RuleKey, type RuleResult,
   type Submission, type SuggestedInfluencer, type Tag, type User,
 } from "@contracts/types";
-import type { Api, NewCampaign, NewOffer, NewSubmission } from "./api";
+import type { Api, NewCampaign, NewOffer, NewSubmission, TikTokConnection } from "./api";
 import { ApiError } from "./errors";
 import { cents, percent, RULE_NAMES } from "./format";
 import { clearMedia, saveMedia, videoLength } from "./media";
@@ -337,6 +337,13 @@ export class MockApi implements Api {
     });
     if (row.status === "VERIFIED") this.pay(db, row);
   }
+
+  // TikTok sign-in needs the real api and TikTok's servers; offline mode only says so.
+  tiktokStatus() { return this.query((): TikTokConnection => ({ connected: false })); }
+  tiktokStart(): Promise<{ authorizeUrl: string }> {
+    return this.query(() => { throw new ApiError(503, "OAUTH_NOT_CONFIGURED", "Connecting TikTok needs the live server. It isn’t available in offline mode."); });
+  }
+  tiktokDisconnect() { return this.query((): TikTokConnection => ({ connected: false })); }
 }
 
 const free = (campaign: Campaign) => cents(campaign.escrowRemainingEur - campaign.committedEur);

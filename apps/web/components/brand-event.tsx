@@ -97,7 +97,7 @@ function Videos({ event, rows, names, onChange }: { event: Campaign; rows: Submi
   </section>;
 }
 
-const OFFER = { PENDING: ["wait", "Waiting for an answer"], ACCEPTED: ["good", "Accepted"], DECLINED: ["muted", "Declined"] } as const;
+const OFFER = { PENDING: ["wait", "Waiting for an answer"], ACCEPTED: ["good", "Accepted"], DECLINED: ["muted", "Declined"], WITHDRAWN: ["muted", "Withdrawn"] } as const;
 
 function Influencers({ event, onChange }: { event: Campaign; onChange: () => void }) {
   const [chosen, setChosen] = useState<Influencer>();
@@ -123,7 +123,7 @@ function Person({ row: { influencer, reasons, score }, event, offer, onOffer }: 
     <span className="row">
       <span className="muted">{Math.round(score * 100)}% match</span>
       {offer && <Badge tone={OFFER[offer.status][0]}>{OFFER[offer.status][1]} · {eur(offer.offeredPayoutEur)}</Badge>}
-      {(!offer || offer.status === "DECLINED") && event.status === "OPEN" && <button className="button" onClick={onOffer}>Send offer</button>}
+      {(!offer || offer.status === "DECLINED" || offer.status === "WITHDRAWN") && event.status === "OPEN" && <button className="button" onClick={onOffer}>Send offer</button>}
     </span>
   </li>;
 }

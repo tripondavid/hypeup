@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CheckCircle, Circle } from "@phosphor-icons/react";
@@ -16,11 +16,49 @@ import { ClipCard } from "./clips";
 import { useAccount } from "./shell";
 import { Back, Badge, EventLogo, Ledger, VideoPicker, Waiting } from "./ui";
 
+const TIKTOK_RESULT: Record<string, string> = {
+  expired: "That TikTok link expired. Press Connect TikTok again.",
+  access_denied: "You cancelled on TikTok. Nothing was connected.",
+  already_connected: "That TikTok account is already connected to another HypeUp profile.",
+  tiktok: "TikTok didn’t accept the connection. Try again in a moment.",
+  no_code: "TikTok didn’t send a confirmation. Try again.",
+};
+
+/** Connect TikTok (fork experiment): proves the account is yours and lets HypeUp read your real views. */
+function TikTokPanel() {
+  const { data: connection, reload } = useLoad(() => api.tiktokStatus(), "tiktok");
+  const { busy, message, run } = useAction();
+  const [result, setResult] = useState<{ ok: boolean; text: string }>();
+  useEffect(() => {  // TikTok sends people back to /influencer?tiktok=connected|error&reason=...
+    const params = new URLSearchParams(window.location.search);
+    const outcome = params.get("tiktok");
+    if (!outcome) return;
+    setResult(outcome === "connected" ? { ok: true, text: "Your TikTok account is connected." }
+      : { ok: false, text: TIKTOK_RESULT[params.get("reason") ?? ""] ?? "Connecting TikTok didn’t work. Try again." });
+    window.history.replaceState(null, "", window.location.pathname);
+  }, []);
+  const connect = () => run(async () => { window.location.assign((await api.tiktokStart()).authorizeUrl); });
+  const disconnect = () => run(async () => { await api.tiktokDisconnect(); setResult(undefined); await reload(); });
+  return <section className="panel stack">
+    <div className="between">
+      <div><h2>TikTok account</h2><p className="muted">{connection?.connected
+        ? `@${connection.username ?? "connected"}${connection.followers != null ? ` · ${connection.followers.toLocaleString()} followers` : ""}`
+        : "Connect it so brands see your real numbers and your views are checked from TikTok."}</p></div>
+      {connection?.connected
+        ? <div className="row"><Badge tone="good">Connected</Badge><button className="button" disabled={busy} onClick={disconnect}>Disconnect</button></div>
+        : <button className="button primary" disabled={busy || !connection} onClick={connect}>{busy ? "Opening TikTok…" : "Connect TikTok"}</button>}
+    </div>
+    {result && <p className={result.ok ? "notice" : "error"} role="status">{result.text}</p>}
+    {message && <p className="error" role="alert">{message}</p>}
+  </section>;
+}
+
 export function InfluencerEvents() {
   const { influencer } = useAccount();
   const { data: events, error, reload } = useLoad(() => api.campaigns(), "events", 5000);
   return <>
     <div className="page-header"><div><h1>Events</h1><p>Pick one, film a video, and get paid when it passes.</p></div></div>
+    {influencer?.platform === "TIKTOK" && <TikTokPanel />}
     {!events ? <Waiting error={error} retry={reload} /> : events.length ? <div className="cards">{events.map(event => {
       const shared = event.tags.filter(tag => influencer?.tags.includes(tag));
       return <Link key={event.id} className="panel event-card" href={`/influencer/events/${event.id}`}>
