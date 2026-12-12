@@ -6,7 +6,8 @@
  */
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Show, SignInButton, SignOutButton, SignUpButton, useAuth, useUser } from "@clerk/nextjs";
+import { Show, SignInButton, SignOutButton, useAuth, useUser } from "@clerk/nextjs";
+import { GoogleLogo } from "@phosphor-icons/react";
 import type { AccountRole, User } from "@contracts/types";
 import { api, clearSession, setTokenProvider, writeSession } from "@/lib/api";
 import { ApiError, errorText } from "@/lib/errors";
@@ -23,14 +24,16 @@ export function ClerkBridge() {
   return null;
 }
 
-/** Create account / Sign in buttons under a role card, for people who aren't signed in. */
+/** One Google button under each role card, for people who aren't signed in. Sign-in is Google only (set in Clerk);
+ * a new account takes the card's role, an existing one opens its own workspace. TikTok is linked later, by influencers,
+ * with Connect TikTok, so one person never ends up with two accounts. */
 export function ClerkRoleActions({ role }: { role: AccountRole }) {
   // Clerk Core 3: <Show when=...> replaces the removed <SignedIn> / <SignedOut>.
   return <Show when="signed-out">
     <div className="role-accounts">
-      <SignUpButton mode="modal"><button type="button" className="button primary" onClick={() => localStorage.setItem(INTENT, role)}>
-        Create {role === "BRAND" ? "a brand" : "an influencer"} account</button></SignUpButton>
-      <SignInButton mode="modal"><button type="button" className="button" onClick={() => localStorage.removeItem(INTENT)}>Sign in</button></SignInButton>
+      <SignInButton mode="modal"><button type="button" className="button primary" onClick={() => localStorage.setItem(INTENT, role)}>
+        <GoogleLogo size={18} weight="bold" aria-hidden />Continue with Google</button></SignInButton>
+      <p className="muted">{role === "BRAND" ? "New here? This creates your brand account." : "New here? This creates your influencer account. Link TikTok next."}</p>
     </div>
   </Show>;
 }
