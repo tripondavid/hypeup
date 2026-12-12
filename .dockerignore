@@ -1,0 +1,12 @@
+**/.venv
+**/node_modules
+**/.next
+**/__pycache__
+**/*.pyc
+.git
+.env
+.env.*
+uploads
+*.db
+apps/web
+tmp

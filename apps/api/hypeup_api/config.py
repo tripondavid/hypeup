@@ -46,6 +46,14 @@ class Settings:
     metrics_source: str = field(default_factory=lambda: env("METRICS_SOURCE", "cache"))
     metrics_recheck_max_days: int = field(default_factory=lambda: int(env("METRICS_RECHECK_MAX_DAYS", "5")))
     metrics_recheck_interval_hours: int = field(default_factory=lambda: int(env("METRICS_RECHECK_INTERVAL_HOURS", "24")))
+    # TikTok Login Kit (fork experiment). Redirect must be a registered https URL, e.g. https://<api-domain>/oauth/tiktok/callback.
+    tiktok_client_key: str = field(default_factory=lambda: env("TIKTOK_CLIENT_KEY", ""))
+    tiktok_client_secret: str = field(default_factory=lambda: env("TIKTOK_CLIENT_SECRET", ""))
+    tiktok_redirect_uri: str = field(default_factory=lambda: env("TIKTOK_REDIRECT_URI", ""))
+    tiktok_scopes: str = field(default_factory=lambda: env(
+        "TIKTOK_SCOPES", "user.info.basic,user.info.profile,user.info.stats,video.list"))
+    # Where the browser goes after connecting an account (the web app).
+    web_app_url: str = field(default_factory=lambda: env("WEB_APP_URL", "http://localhost:3000"))
     # Signs demo login tokens. The default is fine for a local demo; set API_TOKEN_SECRET anywhere shared.
     token_secret: str = field(default_factory=lambda: env("API_TOKEN_SECRET", "hypeup-local-demo-only"))
     cors_origins: list[str] = field(default_factory=lambda: [o.strip() for o in env(
@@ -54,5 +62,7 @@ class Settings:
     def __post_init__(self) -> None:
         if not Decimal(0) <= self.platform_fee_pct <= Decimal(100):
             raise ValueError("PLATFORM_FEE_PCT must be between 0 and 100")
+        if self.metrics_source not in ("cache", "tiktok"):
+            raise ValueError("METRICS_SOURCE must be 'cache' or 'tiktok'")
         if self.worker_mode not in ("worker", "mock"):
             raise ValueError("WORKER_MODE must be 'worker' or 'mock'")

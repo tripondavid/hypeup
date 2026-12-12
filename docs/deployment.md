@@ -1,0 +1,76 @@
+# Deployment and TikTok sign-in (fork experiment)
+
+> [2026-12-12 15:35] [@david] Lives only in the fork `tripondavid/hypeup`; the team's `main` (cristi-an-pop/hypeup) is unchanged. Pull `upstream/main` into the fork to stay current. Legal questions (platform terms, footage and brand rights, personal data) are tracked separately and are not covered here.
+
+## Target
+
+| Part | Where | Address |
+| --- | --- | --- |
+| Web (`apps/web`) | Vercel | `https://<project>.vercel.app` |
+| api + AI worker | Railway, **one service** | `https://<service>.up.railway.app` (api on `$PORT`; worker only on `127.0.0.1:8001` inside the container) |
+| Database + uploaded videos | Railway volume mounted at `/data` | `/data/hypeup.db`, `/data/uploads` |
+
+**Why one Railway service:** Railway volumes belong to a single service and can't be shared, but the api and the worker both read and write the same uploaded videos (`uploads/`). Running both in one container with one volume keeps today's code unchanged. Object storage (Railway buckets or S3) is the later alternative.
+
+## Files
+
+| File | Purpose |
+| --- | --- |
+| `deploy/backend.Dockerfile` | Python 3.13 + FFmpeg (apt, so the worker's `static-ffmpeg` never downloads binaries), both requirement files, contracts, api, worker, the rehearsal zip |
+| `deploy/start-backend.sh` | Links `uploads/` to the volume, unzips demo media once, sets `DATABASE_URL` to the volume, starts the worker then the api; exits if either stops so Railway restarts it |
+| `railway.json` | Dockerfile build, watch paths, health check `/health`, restart on failure |
+| `.dockerignore` | Keeps `.env`, databases, uploads, virtualenvs and the web app out of the image |
+
+## Settings
+
+Railway service variables (never in git):
+
+| Variable | Value |
+| --- | --- |
+| `MOCK_AI` | `true` until we decide to pay for real AI calls; then `false` with the keys below |
+| `GEMINI_API_KEY`, `GEMINI_MODEL`, `DEEPGRAM_API_KEY` | Only when `MOCK_AI=false` |
+| `PLATFORM_FEE_PCT` | `10` |
+| `API_TOKEN_SECRET` | A long random string (demo logins on a public URL must not use the default) |
+| `API_CORS_ORIGINS` | `https://<project>.vercel.app` (plus preview URLs if used) |
+| `WEB_APP_URL` | `https://<project>.vercel.app` (where TikTok sign-in returns) |
+| `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET` | From the TikTok developer app |
+| `TIKTOK_REDIRECT_URI` | `https://<service>.up.railway.app/oauth/tiktok/callback` (registered in the TikTok app exactly like this) |
+| `METRICS_SOURCE` | `cache` (demo numbers) or `tiktok` (real views through connected accounts, falling back to the cache) |
+
+Volume: mount path `/data`. Domain: Settings → Networking → Generate Domain.
+
+Vercel project: Root Directory `apps/web`, keep "include files outside the root directory" on (the app imports `../../contracts`). Variables: `NEXT_PUBLIC_API_URL=https://<service>.up.railway.app`, `NEXT_PUBLIC_USE_MOCK=false` (the app uses fixtures unless this is exactly `false`). `NEXT_PUBLIC_*` values are baked in at build time: redeploy after changing them.
+
+## Steps
+
+1. **Local image check (optional):** start Docker Desktop, then from the fork's root: `docker build -f deploy/backend.Dockerfile -t hypeup-backend .` and `docker run --rm -p 8000:8000 -e PORT=8000 -v hypeup-data:/data hypeup-backend`; open `http://localhost:8000/docs`.
+2. **Railway:** new project from the GitHub repo `tripondavid/hypeup` → it finds `railway.json` → add the volume at `/data` → set the variables → generate the domain → check `https://<service>.up.railway.app/health`.
+3. **Vercel:** import `tripondavid/hypeup`, Root Directory `apps/web`, set the two variables, deploy.
+4. **Connect them:** put the Vercel URL into `API_CORS_ORIGINS` and `WEB_APP_URL` on Railway.
+5. **TikTok app** (developers.tiktok.com, done by the account owner): create an app, add Login Kit, register the redirect URI from the table above, add the scopes `user.info.basic`, `user.info.profile`, `user.info.stats`, `video.list`, and add our own TikTok accounts as test users while the app is unreviewed. Put the client key and secret into Railway.
+6. **First real login:** sign in as `usr_inf_andrei`, call `GET /oauth/tiktok/start`, open the returned URL, approve, and check `GET /oauth/tiktok/status`.
+
+Each step that uses the Railway, Vercel or TikTok credentials is done by, or with the explicit OK of, the account owner.
+
+## TikTok sign-in (in the api)
+
+| Route | Who | What |
+| --- | --- | --- |
+| `GET /oauth/tiktok/start` | Influencer | `{authorizeUrl}`; stores a one-time `state` (10 minutes). `503 OAUTH_NOT_CONFIGURED` without the TikTok variables |
+| `GET /oauth/tiktok/callback` | Browser, from TikTok | Checks the state, exchanges the code on the server, reads the profile, stores the tokens, updates the influencer's handle and followers, redirects to `WEB_APP_URL/influencer?tiktok=connected` or `?tiktok=error&reason=...` |
+| `GET /oauth/tiktok/status` | Influencer | Username, followers, likes, video count, connected time. Never returns tokens |
+| `DELETE /oauth/tiktok` | Influencer | Forgets the connection and its tokens |
+
+With `METRICS_SOURCE=tiktok`, the views rule reads the post's real views through the influencer's connected account (access tokens are refreshed automatically; TikTok rotates the refresh token every time, and the new one is stored).
+
+The web app needs one button ("Connect TikTok") on the influencer page that calls `/oauth/tiktok/start` and goes to `authorizeUrl`, plus a message for the `?tiktok=` result. That is Dorian's lane on `main`; in the fork it can be added for testing.
+
+**To verify on the first real login** (TikTok's docs blocked automated reading of these pages): the token endpoint URL and form fields (`tiktok.TOKEN_URL`), whether PKCE is required for web, and whether `video/list` returns `view_count`, `like_count`, `comment_count` (`tiktok.VIDEO_FIELDS`). All are in one file, `apps/api/hypeup_api/tiktok.py`.
+
+## Known limits
+
+- Tokens are stored unencrypted in SQLite on the volume. Before real users: encrypt them, or move to a managed database.
+- One container means no horizontal scaling; fine for the demo.
+- A Railway redeploy briefly stops the service, because only one deployment can mount the volume at a time.
+- Railway marks config-as-code (`railway.json`) as deprecated from 2027-01-01; it works until then.
+- Demo logins (no passwords) on a public URL let anyone act as any seeded account. Acceptable for a judged demo with fake data only; real sign-in comes before real users.

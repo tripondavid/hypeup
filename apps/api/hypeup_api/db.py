@@ -107,6 +107,33 @@ CREATE TABLE IF NOT EXISTS metric_reads (
   post_url TEXT PRIMARY KEY,           -- how many times the cached metrics of a post were read (demo growth)
   reads INTEGER NOT NULL
 );
+-- Connected social accounts (OAuth). Tokens never leave the api.
+CREATE TABLE IF NOT EXISTS social_accounts (
+  influencer_id TEXT PRIMARY KEY REFERENCES influencers(id),
+  platform TEXT NOT NULL,
+  open_id TEXT NOT NULL,
+  username TEXT,
+  display_name TEXT,
+  avatar_url TEXT,
+  followers INTEGER,
+  likes INTEGER,
+  video_count INTEGER,
+  is_verified INTEGER,
+  scope TEXT NOT NULL,
+  access_token TEXT NOT NULL,
+  access_expires_at TEXT NOT NULL,
+  refresh_token TEXT NOT NULL,
+  refresh_expires_at TEXT NOT NULL,
+  connected_at TEXT NOT NULL,
+  UNIQUE (platform, open_id)
+);
+-- One-time OAuth "state" values (CSRF protection), valid for 10 minutes.
+CREATE TABLE IF NOT EXISTS oauth_states (
+  state TEXT PRIMARY KEY,
+  influencer_id TEXT NOT NULL REFERENCES influencers(id),
+  created_at TEXT NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS clips (
   id TEXT PRIMARY KEY,
   campaign_id TEXT NOT NULL REFERENCES campaigns(id),

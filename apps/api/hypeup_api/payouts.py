@@ -167,7 +167,7 @@ def recheck(store: Store, settings: Settings, submission_id: str, final: bool = 
     sub = store.get_submission(submission_id)
     if sub is None or sub.status != "AWAITING_METRICS":
         return sub
-    metrics = fetch(store, settings, sub.postUrl)
+    metrics = fetch(store, settings, sub.postUrl, sub.influencerId)
     if metrics is None and not (final or clock.now() >= sub.metricsDeadline):
         return sub  # numbers unavailable right now: keep waiting and try again later, don't fail the video
     try:

@@ -280,7 +280,7 @@ class Store:
 
     def reset(self) -> None:
         with self.conn() as c, db.transaction(c):
-            for table in ("metric_reads", "clips", "footage", "ledger_entries", "scorecards", "submissions", "offers",
+            for table in ("oauth_states", "social_accounts", "metric_reads", "clips", "footage", "ledger_entries", "scorecards", "submissions", "offers",
                           "campaigns", "influencers", "users"):
                 c.execute(f"DELETE FROM {table}")
 

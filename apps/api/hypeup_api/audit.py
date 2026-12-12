@@ -163,7 +163,7 @@ def run_audit(store: Store, settings: Settings, submission_id: str, video_path: 
     if not store.set_submission_status(submission_id, "AUDITING", only_from=("PENDING", "AUDITING")):
         return  # already decided (e.g. a second api process resumed the same audit)
     try:
-        metrics = fetch(store, settings, sub.postUrl)
+        metrics = fetch(store, settings, sub.postUrl, sub.influencerId)
         card = None
         if settings.worker_mode == "worker":
             try:

@@ -24,13 +24,36 @@ def _cache() -> dict[str, list[dict]]:
     return {e["postUrl"].rstrip("/"): e["snapshots"] for e in json.loads(path.read_text(encoding="utf-8"))}
 
 
-def fetch(store: Store, settings: Settings, post_url: str | None) -> PostMetrics | None:
-    """Current numbers for a public post, or None if they can't be read."""
+def _from_tiktok(store: Store, settings: Settings, post_url: str, influencer_id: str | None) -> PostMetrics | None:
+    """Real numbers through the influencer's connected TikTok account (fork experiment); None if not available."""
+    from . import oauth, tiktok  # oauth imports store; keep this module importable on its own
+
+    match = tiktok.VIDEO_ID.search(post_url)
+    token = oauth.access_token(store, settings, influencer_id) if (match and influencer_id) else None
+    if token is None:
+        return None
+    try:
+        video = tiktok.find_video(token, match.group(1))
+    except Exception as error:
+        log.warning("TikTok video lookup failed: %s", error)
+        return None
+    if not video or video.get("view_count") is None:
+        return None
+    views, likes, comments = int(video["view_count"]), video.get("like_count"), video.get("comment_count")
+    ratio = round(((likes or 0) + (comments or 0)) / views, 4) if views else None
+    return PostMetrics(views=views, likes=likes, comments=comments, durationSec=0, engagementRatio=ratio,
+                       fraudSuspected=False, measuredAt=clock.now())
+
+
+def fetch(store: Store, settings: Settings, post_url: str | None, influencer_id: str | None = None) -> PostMetrics | None:
+    """Current numbers for a public post, or None if they can't be read. METRICS_SOURCE=tiktok tries the influencer's
+    connected TikTok account first and falls back to the demo cache."""
     if not post_url:
         return None
-    if settings.metrics_source != "cache":
-        log.warning("METRICS_SOURCE=%s is not built; only 'cache' works", settings.metrics_source)
-        return None
+    if settings.metrics_source == "tiktok":
+        real = _from_tiktok(store, settings, post_url, influencer_id)
+        if real is not None:
+            return real
     snapshots = _cache().get(post_url.rstrip("/"))
     if not snapshots:
         return None
