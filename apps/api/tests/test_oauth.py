@@ -62,7 +62,8 @@ def connect(client, user="usr_inf_andrei"):
 
 
 def test_not_configured(tmp_path):
-    client, _ = make(tmp_path)
+    # Explicitly empty: the developer's own .env may hold real TikTok credentials.
+    client, _ = make(tmp_path, tiktok_client_key="", tiktok_client_secret="", tiktok_redirect_uri="")
     r = client.get("/oauth/tiktok/start", headers=auth(client, "usr_inf_andrei"))
     assert r.status_code == 503 and r.json()["error"]["code"] == "OAUTH_NOT_CONFIGURED"
 
