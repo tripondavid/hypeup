@@ -90,7 +90,7 @@ function YouTubePanel() {
   return <section className="panel stack">
     <div className="between">
       <div><h2>YouTube channel</h2><p className="muted">{connection?.connected
-        ? facts : "Connect it (read-only) so brands see your channel’s real subscribers and views."}</p></div>
+        ? facts : "Connect it so brands see your channel’s real subscribers and views, and to upload videos you choose as private."}</p></div>
       {connection?.connected
         ? <div className="row"><Badge tone="good">Connected</Badge><button className="button" disabled={busy} onClick={disconnect}>Disconnect</button></div>
         : <button className="button primary" disabled={busy || !connection} onClick={connect}>{busy ? "Opening Google…" : "Connect YouTube"}</button>}
