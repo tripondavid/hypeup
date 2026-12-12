@@ -31,6 +31,25 @@ from contracts.schemas import (
 )
 
 logger = logging.getLogger(__name__)
+find_spoken_matches = deepgram_adapter.find_spoken_matches
+
+
+def _build_audit_keyterms(rules: CampaignRules) -> List[str]:
+    """Build dynamic Nova-3 keyterms from campaign rules (target brand, phrase, banned competitors)."""
+    raw: List[str] = []
+    for candidate in (rules.targetBrandName, rules.requiredSpokenPhrase, *rules.bannedCompetitors):
+        text = " ".join((candidate or "").strip().split())
+        if not text:
+            continue
+        raw.append(text)
+    # Also include compact forms for multi-word brand/competitor names (e.g. "Red Bull" -> "RedBull")
+    for single_brand in (rules.targetBrandName, *rules.bannedCompetitors):
+        text = " ".join((single_brand or "").strip().split())
+        if text and (" " in text or "-" in text or "," in text):
+            compact = re.sub(r"[^A-Za-z0-9]+", "", text)
+            if compact and compact.lower() != text.lower():
+                raw.append(compact)
+    return deepgram_adapter._clean_keyterms(raw, limit=50)
 
 _RULE_LABELS: Dict[RuleKey, str] = {
     "metrics_views": "Minimum Views & Anti-Fraud Ratio",
@@ -327,12 +346,13 @@ def check_brand_mentions(
 
     caption_hits = _count_brand_in_text(caption, rules.targetBrandName)
     spoken_timestamps: List[float] = []
-    if transcript_result is not None and transcript_result.transcript:
-        spoken_timestamps = deepgram_adapter.find_brand_mentions(transcript_result, rules.targetBrandName)
-        if not spoken_timestamps:
-            # Fallback regex on raw transcript string
-            text_hits = _count_brand_in_text(transcript_result.transcript, rules.targetBrandName)
-            spoken_timestamps = [0.0] * text_hits
+    if transcript_result is not None and (transcript_result.transcript or transcript_result.words):
+        spoken_matches = find_spoken_matches(
+            transcript_result.words,
+            transcript_result.transcript,
+            rules.targetBrandName,
+        )
+        spoken_timestamps = [float(m["start"]) for m in spoken_matches]
 
     total_hits = caption_hits + len(spoken_timestamps)
     parts: List[str] = []
@@ -729,15 +749,25 @@ async def run_audit(
         stt_error = duration_err
     else:
         try:
-            transcript_result = await deepgram_adapter.transcribe_video(video_path=video_path, language="multi")
+            keyterms = _build_audit_keyterms(rules)
+            transcript_result = await deepgram_adapter.transcribe_video(
+                video_path=video_path,
+                language="multi",
+                keyterms=keyterms,
+            )
             total_cost_usd += transcript_result.cost_usd
             if deepgram_adapter.is_music_only(transcript_result):
                 pipeline_mode = "MUSIC_ONLY_FALLBACK"
             else:
                 pipeline_mode = "TRANSCRIPT_TARGETED"
-                mention_timestamps = deepgram_adapter.find_brand_mentions(
-                    transcript_result, rules.targetBrandName
-                )
+                mention_timestamps = [
+                    float(m["start"])
+                    for m in find_spoken_matches(
+                        transcript_result.words,
+                        transcript_result.transcript,
+                        rules.targetBrandName,
+                    )
+                ]
         except Exception as exc:
             logger.warning("Deepgram STT failed for %s: %s", submission.id, exc)
             stt_error = str(exc)
@@ -768,14 +798,21 @@ async def run_audit(
         )
     else:
         assert transcript_result is not None
-        match = deepgram_adapter.find_phrase_match(transcript_result, rules.requiredSpokenPhrase)
-        if match is not None:
-            snippet, ts = match
+        phrase_matches = find_spoken_matches(
+            transcript_result.words,
+            transcript_result.transcript,
+            rules.requiredSpokenPhrase,
+        )
+        if phrase_matches:
+            best = max(phrase_matches, key=lambda m: (m["score"], -m["start"]))
             results_by_key["spoken_phrase"] = RuleCheckResult(
                 ruleKey="spoken_phrase",
                 label=_RULE_LABELS["spoken_phrase"],
                 result="PASSED",
-                evidence=f"Matched '{snippet}' at {ts:.2f}s",
+                evidence=(
+                    f"Matched '{best['text']}' at {best['start']:.2f}s "
+                    f"({best['matchType']}, score {best['score']:.2f})"
+                ),
             )
         else:
             results_by_key["spoken_phrase"] = RuleCheckResult(
@@ -959,11 +996,15 @@ async def run_audit(
         )
 
     # Rule 1.7: brand_safety
+    spoken_words = transcript_result.words if transcript_result else []
     code_competitors = [
         comp
         for comp in rules.bannedCompetitors
         if _count_brand_in_text(submission.caption, comp) > 0
-        or (transcript_text and _count_brand_in_text(transcript_text, comp) > 0)
+        or (
+            (transcript_text or spoken_words)
+            and len(find_spoken_matches(spoken_words, transcript_text, comp)) > 0
+        )
     ]
     llm_competitors = text_audit.competitor_mentions if text_audit else []
     safety_failures: List[str] = []

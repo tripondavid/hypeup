@@ -27,6 +27,7 @@ class ClipRequest(BaseModel):
     mode: ClipMode
     aspectRatio: AspectRatio = "9:16"
     maxClips: int = Field(default=3, ge=1, le=3)
+    phrase: Optional[str] = Field(default=None, max_length=80)  # the spoken phrase this footage was cut around
 
 
 class ClipChange(BaseModel):
@@ -109,6 +110,9 @@ def make_clips(footage_id: str, body: ClipRequest, request: Request, user: User 
         if not clips:
             raise ApiError(503, "WORKER_UNAVAILABLE",
                            "The ai-worker is not reachable and no cached demo clips fit this footage")
+    phrase = (body.phrase or "").strip()
+    if phrase:  # the live phrase search: say on each clip what it was cut for
+        clips = [clip.model_copy(update={"phrase": phrase}) for clip in clips]
     store.replace_clips(footage.id, body.mode, clips)
     return clips
 

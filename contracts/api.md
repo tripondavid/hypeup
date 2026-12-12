@@ -87,7 +87,7 @@ On a finished audit the api, in one database transaction:
 | --- | --- | --- | --- | --- |
 | `POST /campaigns/{id}/footage` | BRAND owner | multipart: `video` file | `Footage` | |
 | `GET /campaigns/{id}/footage` | BRAND owner | — | `Footage[]` | The event's recordings, newest first. An event can have several; each is clipped on its own. |
-| `POST /footage/{id}/clips` | BRAND owner | `{ mode: ClipMode, aspectRatio?: AspectRatio, maxClips?: number }` | `EventClip[]` | Calls ai-worker `/clips`. Sponsor mode uses the event's logo. Defaults: `9:16`, 3 clips. |
+| `POST /footage/{id}/clips` | BRAND owner | `{ mode: ClipMode, aspectRatio?: AspectRatio, maxClips?: number, phrase?: string }` | `EventClip[]` | Calls ai-worker `/clips`. Sponsor mode uses the event's logo. Defaults: `9:16`, 3 clips. `phrase` (≤ 80 chars): the spoken phrase this footage was cut around; saved on each clip as `phrase` so the web can say what it was cut for. |
 | `GET /campaigns/{id}/clips` | any | — | `EventClip[]` | Influencers browse clips to post (Pillar II "suggest clip"). |
 | `PATCH /clips/{id}` | BRAND owner | `{ hookText?, startSec?, endSec? }` | `EventClip` | Re-renders the clip. Length must stay 7–15 s. |
 

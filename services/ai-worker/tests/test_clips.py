@@ -792,3 +792,82 @@ def test_clip_reason_non_empty_and_already_vertical_skips_framing_scan(monkeypat
         assert len(out) == 1
         assert framing_calls == 0
         assert (out[0].get("reason") or "").strip() == "Massive crowd sings the chorus together under stage lights."
+
+
+def test_render_clip_trim_aspect_and_clear_hook():
+    settings = config.get_settings()
+    clips_dir = settings.uploads_dir / "clips"
+    clip_id = "clip_test_sidecar_meta_1"
+    clean_path = clips_dir / f"{clip_id}_clean.mp4"
+    meta_path = render_pipeline.clean_meta_path(clean_path)
+    clean_path.unlink(missing_ok=True)
+    meta_path.unlink(missing_ok=True)
+
+    client = TestClient(app)
+    base_clip = EventClip(
+        id=clip_id,
+        campaignId="camp_volt",
+        footageId="foot_meta",
+        title="Sidecar trim test",
+        mode="HIGHLIGHTS",
+        reasonTag="CROWD_PEAK",
+        startSec=2.0,
+        endSec=12.0,
+        hookText="Initial text",
+        reason="Test clip.",
+        aspectRatio="9:16",
+        reframe="CENTER_CROP",
+        clipUrl=f"/media/clips/{clip_id}.mp4",
+    )
+
+    # 0. Seed _clean.mp4 + .meta.json via initial /render-clip
+    r0 = client.post(
+        "/render-clip",
+        json={"clip": base_clip.model_dump(mode="json"), "footagePath": "uploads/demo/festival-fixture.mp4"},
+    )
+    assert r0.status_code == 200, r0.text
+    assert clean_path.exists() and meta_path.exists()
+    meta0 = render_pipeline.read_clean_meta(clean_path)
+    assert meta0 is not None and meta0["startSec"] == 2.0 and meta0["endSec"] == 12.0 and meta0["aspectRatio"] == "9:16"
+
+    # (c) Clearing hookText to "" takes the fast path without re-cutting and clears hookText
+    with patch.object(reframe_pipeline, "render_reframed_clip", wraps=reframe_pipeline.render_reframed_clip) as spy:
+        cleared = base_clip.model_copy(update={"hookText": ""})
+        r_clear = client.post(
+            "/render-clip",
+            json={"clip": cleared.model_dump(mode="json"), "footagePath": "uploads/demo/festival-fixture.mp4"},
+        )
+        assert r_clear.status_code == 200, r_clear.text
+        out_clear = EventClip.model_validate(r_clear.json())
+        assert spy.call_count == 0
+        assert out_clear.hookText is None
+        assert out_clear.clipUrl != r0.json()["clipUrl"]
+        assert config.resolve_media_path(out_clear.clipUrl).exists()
+
+    # (a) Shifting [2.0, 12.0] -> [5.0, 15.0] (identical 10s duration) MUST trigger real re-cut & update .meta.json
+    with patch.object(reframe_pipeline, "render_reframed_clip", wraps=reframe_pipeline.render_reframed_clip) as spy:
+        shifted = cleared.model_copy(update={"startSec": 5.0, "endSec": 15.0})
+        r_shift = client.post(
+            "/render-clip",
+            json={"clip": shifted.model_dump(mode="json"), "footagePath": "uploads/demo/festival-fixture.mp4"},
+        )
+        assert r_shift.status_code == 200, r_shift.text
+        assert spy.call_count == 1
+        meta_shift = render_pipeline.read_clean_meta(clean_path)
+        assert meta_shift is not None and meta_shift["startSec"] == 5.0 and meta_shift["endSec"] == 15.0
+
+    # (b) Changing aspectRatio 9:16 -> 1:1 MUST trigger real re-cut with 720x720 output
+    with patch.object(reframe_pipeline, "render_reframed_clip", wraps=reframe_pipeline.render_reframed_clip) as spy:
+        square = shifted.model_copy(update={"aspectRatio": "1:1"})
+        r_sq = client.post(
+            "/render-clip",
+            json={"clip": square.model_dump(mode="json"), "footagePath": "uploads/demo/festival-fixture.mp4"},
+        )
+        assert r_sq.status_code == 200, r_sq.text
+        out_sq = EventClip.model_validate(r_sq.json())
+        assert spy.call_count == 1
+        meta_sq = render_pipeline.read_clean_meta(clean_path)
+        assert meta_sq is not None and meta_sq["aspectRatio"] == "1:1"
+        info = _ffprobe_info(config.resolve_media_path(out_sq.clipUrl))
+        v_stream = next(s for s in info["streams"] if s["codec_type"] == "video")
+        assert v_stream["width"] == 720 and v_stream["height"] == 720

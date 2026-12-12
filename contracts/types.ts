@@ -240,6 +240,9 @@ export interface EventClip {
   // (PATCH /clips/{id} re-renders), FFmpeg drawtext renders it. Omitted = no hook.
   hookText?: string;
   reason?: string; // one sentence for the user: why this moment was picked. Omitted = not known
+  // The spoken phrase this clip was cut for (live phrase search: one clip per time it was said). Omitted = picked by
+  // `mode` alone. Lets the web say why two clips cover the same moment: one for the phrase, one for Highlights.
+  phrase?: string;
   aspectRatio: AspectRatio;
   reframe: ReframeMethod;
   clipUrl: string;

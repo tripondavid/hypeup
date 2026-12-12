@@ -288,8 +288,43 @@ async def burn_hook_overlay(
     )
 
 
+def clean_meta_path(clean_clip_path: Path) -> Path:
+    return clean_clip_path.with_suffix(".meta.json")
+
+
+def write_clean_meta(
+    clean_clip_path: Path,
+    start_sec: float,
+    end_sec: float,
+    aspect_ratio: str,
+    reframe_method: str,
+) -> Path:
+    """Persist sidecar metadata next to {clip_id}_clean.mp4 for exact trim/aspect re-cut detection."""
+    meta_path = clean_meta_path(clean_clip_path)
+    meta_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "startSec": round(float(start_sec), 3),
+        "endSec": round(float(end_sec), 3),
+        "aspectRatio": str(aspect_ratio),
+        "reframe": str(reframe_method),
+    }
+    meta_path.write_text(json.dumps(payload), encoding="utf-8")
+    return meta_path
+
+
+def read_clean_meta(clean_clip_path: Path) -> Optional[Dict[str, Any]]:
+    meta_path = clean_meta_path(clean_clip_path)
+    if not meta_path.exists():
+        return None
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
 async def render_clip(req) -> EventClip:
-    """Handle POST /render-clip: re-render edited hook/trim from _clean.mp4 into a fresh file."""
+    """Handle POST /render-clip: re-render edited hook/trim/aspect cleanly from _clean.mp4 or source footage."""
     settings = config.get_settings()
     clips_dir = settings.uploads_dir / "clips"
     clips_dir.mkdir(parents=True, exist_ok=True)
@@ -298,16 +333,35 @@ async def render_clip(req) -> EventClip:
     footage_path = config.resolve_media_path(req.footagePath)
     clean_path = clips_dir / f"{clip.id}_clean.mp4"
     target_dur = float(clip.endSec) - float(clip.startSec)
+    meta = read_clean_meta(clean_path)
 
     needs_clean_render = not clean_path.exists()
     if not needs_clean_render:
-        try:
-            existing_dur, _, _, _ = await asyncio.to_thread(_probe_video_info, clean_path)
-            if abs(existing_dur - target_dur) > 0.35:
+        if meta is not None:
+            try:
+                prev_start = float(meta["startSec"])
+                prev_end = float(meta["endSec"])
+                prev_aspect = str(meta.get("aspectRatio") or "")
+                if (
+                    abs(prev_start - float(clip.startSec)) > 0.05
+                    or abs(prev_end - float(clip.endSec)) > 0.05
+                    or prev_aspect != str(clip.aspectRatio)
+                ):
+                    needs_clean_render = True
+            except (KeyError, TypeError, ValueError):
                 needs_clean_render = True
-        except Exception:
-            needs_clean_render = True
+        else:
+            try:
+                existing_dur, existing_w, existing_h, _ = await asyncio.to_thread(_probe_video_info, clean_path)
+                if (
+                    abs(existing_dur - target_dur) > 0.35
+                    or not reframe.aspect_ratio_matches(existing_w, existing_h, clip.aspectRatio, tolerance=0.05)
+                ):
+                    needs_clean_render = True
+            except Exception:
+                needs_clean_render = True
 
+    reframe_method = str(meta.get("reframe") or clip.reframe) if meta else clip.reframe
     if needs_clean_render:
         if not footage_path.exists():
             raise FileNotFoundError(f"Source footage not found for render-clip: {footage_path}")
@@ -326,14 +380,23 @@ async def render_clip(req) -> EventClip:
             plan=plan,
             has_audio=has_audio,
         )
+        reframe_method = plan.method
+        write_clean_meta(clean_path, clip.startSec, clip.endSec, clip.aspectRatio, reframe_method)
 
+    cleaned_hook = (clip.hookText or "").strip() or None
     out_path = clips_dir / f"{clip.id}_v{uuid.uuid4().hex[:8]}.mp4"
     await burn_hook_overlay(
         clean_clip_path=clean_path,
         out_path=out_path,
-        hook_text=clip.hookText,
+        hook_text=cleaned_hook,
     )
-    return clip.model_copy(update={"clipUrl": config.to_media_url(out_path)})
+    return clip.model_copy(
+        update={
+            "clipUrl": config.to_media_url(out_path),
+            "reframe": reframe_method,
+            "hookText": cleaned_hook,
+        }
+    )
 
 
 @dataclass(frozen=True)

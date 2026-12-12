@@ -89,7 +89,7 @@ def phrase_clips(api, event, video, phrase, folder, repeated=0.0):
         moment = folder / f"{video.stem}-phrase-{number}.mp4"
         begin = cut(video, start, end, length, moment)
         footage = api.call("POST", f"/campaigns/{event}/footage", video=moment, timeout=120)
-        for clip in api.call("POST", f"/footage/{footage['id']}/clips", {"mode": "HIGHLIGHTS", "maxClips": 1}, timeout=330):
+        for clip in api.call("POST", f"/footage/{footage['id']}/clips", {"mode": "HIGHLIGHTS", "maxClips": 1, "phrase": phrase[:80]}, timeout=330):
             made.append((clip, begin))
     return made
 

@@ -101,7 +101,7 @@ function ClipLibrary({ clips, onChange }: { clips: EventClip[]; onChange: () => 
       <h3>Event clips <span>{clips.length}</span></h3>
       <div>{clips.map(clip => <button key={clip.id} aria-pressed={clip === current} onClick={() => setSelected(clip.id)}>
         <Play size={18} weight={clip === current ? "fill" : "regular"} aria-hidden />
-        <span>{clip.title}<small>{clock(clip.startSec)}–{clock(clip.endSec)} · {clip.mode === "SPONSOR" ? "Sponsor" : "Highlight"}</small></span>
+        <span>{clip.title}<small>{clock(clip.startSec)}–{clock(clip.endSec)} · {cutFor(clip)}</small></span>
       </button>)}</div>
     </section>
     {/* Keep draft text when switching clips, but mount just one player. */}
@@ -120,6 +120,12 @@ function JobCard({ job: { id, name, step, result } }: { job: Job }) {
     </div>
     {result && <button className="button" onClick={() => dismiss(id)}>OK</button>}
   </article>;
+}
+
+/** What the clip was cut for. Phrase, Highlights and Sponsor each cut on their own, so two clips can share a moment. */
+function cutFor(clip: EventClip) {
+  if (clip.phrase) return `Said “${clip.phrase}”`;
+  return clip.mode === "SPONSOR" ? "Sponsor" : "Highlight";
 }
 
 /** Titles the ai-worker gives when no AI has looked at the clip. Its reason is then only a placeholder. */
@@ -154,7 +160,7 @@ export function ClipCard({ clip, active = true, editable = false, onChange }: {
       {isMock && showHook && clip.hookText && <span className="hook">{clip.hookText}</span>}
     </div>
     <div className="clip-info stack">
-      <div className="row">{!UNTAGGED.test(clip.title) && <Badge tone={clip.reasonTag === "SPONSOR_VISIBLE" ? "good" : "muted"}>{REASON[clip.reasonTag]}</Badge>}<span className="muted">{clock(clip.startSec)}–{clock(clip.endSec)}</span></div>
+      <div className="row">{!UNTAGGED.test(clip.title) && <Badge tone={clip.reasonTag === "SPONSOR_VISIBLE" ? "good" : "muted"}>{REASON[clip.reasonTag]}</Badge>}<span className="muted">{clock(clip.startSec)}–{clock(clip.endSec)} · {cutFor(clip)}</span></div>
       <h3>{clip.title}</h3>
       {clip.reason && <p className="muted">{clip.reason}</p>}
       {editable && (!writing && !clip.hookText

@@ -268,3 +268,11 @@
   .brand-row .event-budget { grid-area: 2 / 2; text-align: left; }
   .brand-row .studio-link { grid-area: 2 / 3; }
 }
+
+@media (min-width: 801px) and (max-width: 1179px) {
+  .sidebar:has(a[href="/brand/discovery"]) .who { display: none; }
+  .sidebar:has(a[href="/brand/discovery"]) nav a { padding-inline: 8px; }
+}
+@media (max-width: 610px) {
+  .sidebar:has(a[href="/brand/discovery"]) nav a { font-size: 12px; }
+}

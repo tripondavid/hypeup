@@ -1656,10 +1656,13 @@ async def generate_clips(req) -> List[EventClip]:
                 has_audio=meta.has_audio,
             )
 
+        render.write_clean_meta(clean_path, cand.start_sec, cand.end_sec, aspect, plan.method)
+        effective_hook = cand.hook_text if settings.clips_auto_hook else None
+
         await render.burn_hook_overlay(
             clean_clip_path=clean_path,
             out_path=final_path,
-            hook_text=None,  # the user adds text later if they want it (/render-clip)
+            hook_text=effective_hook,  # empty by default unless CLIPS_AUTO_HOOK=true; brand adds text via /render-clip
         )
 
         if burn_boxes_live and not settings.mock_ai and settings.gemini_api_key:
@@ -1705,7 +1708,8 @@ async def generate_clips(req) -> List[EventClip]:
                 reasonTag=cand.reason_tag,
                 startSec=cand.start_sec,
                 endSec=cand.end_sec,
-                reason=cand.reason or _clamp_reason(_signal_reason(cand)),
+                hookText=effective_hook,
+                reason=_clamp_reason(cand.reason or _signal_reason(cand)),
                 aspectRatio=aspect,
                 reframe=plan.method,
                 clipUrl=config.to_media_url(final_path),

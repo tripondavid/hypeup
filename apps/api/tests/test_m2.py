@@ -208,3 +208,22 @@ def test_event_lists_all_its_recordings(app_client):
     assert sources == {first["id"], second["id"]}
     assert client.get(f"/campaigns/{EVENT}/footage", headers=auth(client, "usr_brand_nordic")).status_code == 403
     assert client.get(f"/campaigns/{EVENT}/footage", headers=auth(client, "usr_inf_andrei")).status_code == 403
+
+
+def test_clips_say_which_phrase_they_were_cut_for(app_client):
+    """The live phrase search cuts one clip per time the phrase is said; the clip keeps the phrase, so the web can
+    tell it apart from a Highlights clip of the same moment."""
+    client, app = app_client
+    put_demo_clips(app)
+    footage_id = upload_footage(client, seconds=20).json()["id"]
+    said = client.post(f"/footage/{footage_id}/clips", headers=auth(client, "usr_brand_volt"),
+                       json={"mode": "HIGHLIGHTS", "maxClips": 1, "phrase": "  mergem la hackathon "}).json()
+    assert [c["phrase"] for c in said] == ["mergem la hackathon"]
+    listed = client.get(f"/campaigns/{EVENT}/clips", headers=auth(client, "usr_inf_andrei")).json()
+    assert [c.get("phrase") for c in listed] == ["mergem la hackathon"]
+    other = upload_footage(client, seconds=20).json()["id"]
+    plain = client.post(f"/footage/{other}/clips", headers=auth(client, "usr_brand_volt"), json={"mode": "HIGHLIGHTS"}).json()
+    assert all("phrase" not in c for c in plain)  # picked by mode alone: no phrase
+    too_long = client.post(f"/footage/{other}/clips", headers=auth(client, "usr_brand_volt"),
+                           json={"mode": "HIGHLIGHTS", "phrase": "x" * 81})
+    assert too_long.status_code == 422

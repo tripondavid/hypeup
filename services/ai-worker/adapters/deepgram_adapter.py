@@ -2,18 +2,22 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
+import re
 import subprocess
 import tempfile
 import unicodedata
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import httpx
 
 import config
+
+logger = logging.getLogger(__name__)
 
 DEEPGRAM_LISTEN_URL = "https://api.deepgram.com/v1/listen"
 # Deepgram Nova-3 pre-recorded rates (USD / min)
@@ -129,12 +133,33 @@ def _extract_wav(video_path: Path, out_wav: Path) -> None:
         raise RuntimeError(f"FFmpeg audio extraction failed: {proc.stderr[-300:]}")
 
 
+def _clean_keyterms(keyterms: Optional[Sequence[str]], limit: int = 50) -> List[str]:
+    """Normalize plain-string keyterms: strip, drop empties, deduplicate case-insensitively, cap at 50."""
+    if not keyterms:
+        return []
+    cleaned: List[str] = []
+    seen: set[str] = set()
+    for raw in keyterms:
+        term = " ".join(str(raw or "").strip().split())
+        if not term:
+            continue
+        low = term.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+        cleaned.append(term)
+        if len(cleaned) >= limit:
+            break
+    return cleaned
+
+
 async def transcribe_video(
     video_path: Path,
     language: str = "multi",
     api_key: Optional[str] = None,
+    keyterms: Optional[Sequence[str]] = None,
 ) -> TranscriptResult:
-    """Extract audio from video_path and transcribe with Deepgram Nova-3."""
+    """Extract audio from video_path and transcribe with Deepgram Nova-3 (supports repeated keyterm hints)."""
     settings = config.get_settings()
     key = (api_key or settings.deepgram_api_key).strip()
     if not key:
@@ -163,12 +188,14 @@ async def transcribe_video(
     finally:
         tmp_wav.unlink(missing_ok=True)
 
-    params = {
-        "model": "nova-3",
-        "language": language,
-        "smart_format": "true",
-        "punctuate": "true",
-    }
+    base_params: List[Tuple[str, str]] = [
+        ("model", "nova-3"),
+        ("language", language),
+        ("smart_format", "true"),
+        ("punctuate", "true"),
+    ]
+    cleaned_terms = _clean_keyterms(keyterms, limit=50)
+    params: List[Tuple[str, str]] = [*base_params, *[("keyterm", term) for term in cleaned_terms]]
     headers = {
         "Authorization": f"Token {key}",
         "Content-Type": "audio/wav",
@@ -180,6 +207,14 @@ async def transcribe_video(
             headers=headers,
             content=audio_bytes,
         )
+        if cleaned_terms and response.status_code == 400:
+            logger.warning("Deepgram rejected keyterm query params with HTTP 400; retrying without keyterms")
+            response = await client.post(
+                DEEPGRAM_LISTEN_URL,
+                params=base_params,
+                headers=headers,
+                content=audio_bytes,
+            )
         response.raise_for_status()
         payload = response.json()
 
@@ -216,89 +251,143 @@ def is_music_only(result: TranscriptResult) -> bool:
     return len(result.words) < 5
 
 
+@dataclass(frozen=True)
+class _NormToken:
+    raw: str
+    norm: str
+    start: float
+    end: float
+
+
+def _tokenize_words(words: Sequence[Any], transcript: str) -> List[_NormToken]:
+    tokens: List[_NormToken] = []
+    if words:
+        for w in words:
+            if isinstance(w, dict):
+                raw_text = str(w.get("punctuated_word") or w.get("word") or "")
+                start = float(w.get("start") or 0.0)
+                end = float(w.get("end") or start)
+            else:
+                raw_text = str(getattr(w, "word", "") or "")
+                start = float(getattr(w, "start", 0.0) or 0.0)
+                end = float(getattr(w, "end", start) or start)
+            norm = _normalize(raw_text)
+            for part in re.findall(r"[a-z0-9]+", norm):
+                tokens.append(_NormToken(raw=raw_text.strip(), norm=part, start=start, end=end))
+    if not tokens and transcript:
+        for raw_piece in transcript.split():
+            norm = _normalize(raw_piece)
+            for part in re.findall(r"[a-z0-9]+", norm):
+                tokens.append(_NormToken(raw=raw_piece.strip(), norm=part, start=0.0, end=0.0))
+    return tokens
+
+
+def find_spoken_matches(
+    words: Sequence[Any],
+    transcript: str,
+    target: str,
+) -> List[Dict[str, Any]]:
+    """Word-aligned, diacritic-folded, space-insensitive compound + guarded fuzzy matcher."""
+    target_norm = _normalize(target)
+    target_tokens = [p for p in re.findall(r"[a-z0-9]+", target_norm) if p]
+    if not target_tokens:
+        return []
+    target_joined = "".join(target_tokens)
+    target_len = len(target_joined)
+
+    tokens = _tokenize_words(words, transcript)
+    if not tokens:
+        return []
+
+    min_win = max(1, len(target_tokens) - 1)
+    max_win = min(len(tokens), len(target_tokens) + 2)
+    max_len_diff = max(2, target_len // 4)
+    fuzzy_threshold = 0.80 if (len(target_tokens) >= 2 and target_len >= 12) else 0.82
+
+    # Candidate: (score, exact_rank, neg_span_len, -start_idx, i, j, match_dict)
+    raw_candidates: List[Tuple[float, int, int, int, int, int, Dict[str, Any]]] = []
+    for win_len in range(min_win, max_win + 1):
+        for i in range(0, len(tokens) - win_len + 1):
+            j = i + win_len - 1
+            win_norms = [tok.norm for tok in tokens[i : j + 1]]
+            win_joined = "".join(win_norms)
+            if not win_joined:
+                continue
+
+            match_type: Optional[str] = None
+            score = 0.0
+            exact_rank = 0
+            if win_joined == target_joined:
+                score = 1.0
+                if win_norms == target_tokens:
+                    match_type = "exact"
+                    exact_rank = 2
+                else:
+                    match_type = "exact_compound"
+                    exact_rank = 1
+            elif target_len >= 5 and abs(len(win_joined) - target_len) <= max_len_diff:
+                ratio = SequenceMatcher(None, win_joined, target_joined, autojunk=False).ratio()
+                if ratio >= fuzzy_threshold:
+                    score = round(ratio, 4)
+                    match_type = "fuzzy"
+
+            if match_type is None:
+                continue
+
+            # Build readable snippet preserving original raw word tokens (dedup if single token was split)
+            raw_parts: List[str] = []
+            for tok in tokens[i : j + 1]:
+                if not raw_parts or tok.raw != raw_parts[-1]:
+                    raw_parts.append(tok.raw)
+            matched_text = " ".join(p for p in raw_parts if p)
+            raw_candidates.append(
+                (
+                    score,
+                    exact_rank,
+                    -win_len,
+                    -i,
+                    i,
+                    j,
+                    {
+                        "text": matched_text,
+                        "start": round(tokens[i].start, 3),
+                        "end": round(max(tokens[i].end, tokens[j].end), 3),
+                        "matchType": match_type,
+                        "score": score,
+                    },
+                )
+            )
+
+    # Greedily keep highest-scoring non-overlapping token spans
+    raw_candidates.sort(key=lambda item: (item[0], item[1], item[2], item[3]), reverse=True)
+    accepted: List[Tuple[int, int, Dict[str, Any]]] = []
+    for _, _, _, _, i, j, match_dict in raw_candidates:
+        if any(not (j < ai or i > aj) for ai, aj, _ in accepted):
+            continue
+        accepted.append((i, j, match_dict))
+
+    accepted.sort(key=lambda item: (item[2]["start"], item[0]))
+    return [item[2] for item in accepted]
+
+
 def find_phrase_match(
     result: TranscriptResult,
     phrase: str,
     threshold: float = 0.78,
 ) -> Optional[Tuple[str, float]]:
-    """Fuzzy, diacritic-insensitive search for a required spoken phrase with timestamp."""
-    target = _normalize(phrase)
-    if not target:
-        return None
-
-    full_norm = _normalize(result.transcript)
-    if not full_norm and not result.words:
-        return None
-
-    word_norms = [_normalize(w.word) for w in result.words if _normalize(w.word)]
-    word_objs = [w for w in result.words if _normalize(w.word)]
-
-    target_tokens = target.split()
-    n = len(target_tokens)
-
-    if word_objs and n > 0:
-        # Exact contiguous token slice
-        for i in range(max(1, len(word_norms) - n + 1)):
-            window_tokens = word_norms[i : i + n]
-            window_str = " ".join(window_tokens)
-            if window_str == target:
-                snippet = " ".join(w.word for w in word_objs[i : i + n])
-                return snippet, word_objs[i].start
-
-        # Fuzzy sliding window (allow +/- 1 word variation)
-        best_ratio = 0.0
-        best_match: Optional[Tuple[str, float]] = None
-        for win_len in {max(1, n - 1), n, n + 1}:
-            if win_len > len(word_norms):
-                continue
-            for i in range(len(word_norms) - win_len + 1):
-                candidate = " ".join(word_norms[i : i + win_len])
-                ratio = SequenceMatcher(None, target, candidate).ratio()
-                if ratio > best_ratio:
-                    best_ratio = ratio
-                    snippet = " ".join(w.word for w in word_objs[i : i + win_len])
-                    best_match = (snippet, word_objs[i].start)
-        if best_ratio >= threshold and best_match is not None:
-            return best_match
-
-    if target in full_norm:
-        return phrase, (word_objs[0].start if word_objs else 0.0)
-
+    """Space-insensitive, diacritic-folded, guarded fuzzy search for a required spoken phrase with timestamp."""
+    matches = find_spoken_matches(result.words, result.transcript, phrase)
+    if matches:
+        best = max(matches, key=lambda m: (m["score"], -m["start"]))
+        return best["text"], float(best["start"])
+    del threshold
     return None
 
 
 def find_brand_mentions(result: TranscriptResult, brand_name: str) -> List[float]:
-    """Find timestamps of spoken brand mentions (exact or space-collapsed)."""
-    target = _normalize(brand_name)
-    if not target:
-        return []
-    target_tokens = target.split()
-    target_compact = "".join(target_tokens)
-    n = len(target_tokens)
-
-    word_objs = [w for w in result.words if _normalize(w.word)]
-    word_norms = [_normalize(w.word) for w in word_objs]
-
-    timestamps: List[float] = []
-    i = 0
-    while i < len(word_norms):
-        # Single-word compact match (e.g. "redbull" == "red bull")
-        if word_norms[i] == target_compact or SequenceMatcher(None, word_norms[i], target_compact).ratio() >= 0.88:
-            timestamps.append(word_objs[i].start)
-            i += 1
-            continue
-        # Multi-word match
-        if n > 1 and i + n <= len(word_norms):
-            window = " ".join(word_norms[i : i + n])
-            if window == target or SequenceMatcher(None, window, target).ratio() >= 0.85:
-                timestamps.append(word_objs[i].start)
-                i += n
-                continue
-        i += 1
-
-    if not timestamps and target in _normalize(result.transcript):
-        timestamps.append(word_objs[0].start if word_objs else 0.0)
-    return timestamps
+    """Find timestamps of spoken brand mentions (compound-aware, diacritic-folded, guarded fuzzy)."""
+    matches = find_spoken_matches(result.words, result.transcript, brand_name)
+    return [float(m["start"]) for m in matches]
 
 
 def find_spoken_disclosure(result: TranscriptResult) -> Optional[Tuple[str, float]]:

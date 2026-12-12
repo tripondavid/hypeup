@@ -387,6 +387,9 @@ class EventClip(BaseModel):
     # (PATCH /clips/{id} re-renders), FFmpeg drawtext renders it. None = no hook.
     hookText: Optional[str] = None
     reason: Optional[str] = None  # one sentence for the user: why this moment was picked. None = not known
+    # The spoken phrase this clip was cut for (live phrase search: one clip per time it was said). None = picked by
+    # `mode` alone. Lets the web say why two clips cover the same moment: one for the phrase, one for Highlights.
+    phrase: Optional[str] = None
     aspectRatio: AspectRatio = "9:16"
     reframe: ReframeMethod
     clipUrl: str

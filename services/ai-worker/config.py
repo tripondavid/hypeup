@@ -43,6 +43,7 @@ class Settings:
     deepgram_api_key: str
     mock_ai: bool
     clips_use_watch: bool
+    clips_auto_hook: bool
     framing_scan_hz: float
     repo_root: Path
     worker_dir: Path
@@ -59,6 +60,7 @@ def get_settings() -> Settings:
         deepgram_api_key=os.getenv("DEEPGRAM_API_KEY", "").strip(),
         mock_ai=_parse_bool(os.getenv("MOCK_AI"), default=True),
         clips_use_watch=_parse_bool(os.getenv("CLIPS_USE_WATCH"), default=True),
+        clips_auto_hook=_parse_bool(os.getenv("CLIPS_AUTO_HOOK"), default=False),
         framing_scan_hz=_parse_float(os.getenv("FRAMING_SCAN_HZ"), default=0.5, min_val=0.1, max_val=2.0),
         repo_root=REPO_ROOT,
         worker_dir=WORKER_DIR,
