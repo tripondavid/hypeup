@@ -38,6 +38,17 @@ class Store:
     def _user(r: sqlite3.Row) -> User:
         return User(id=r["id"], role=r["role"], displayName=r["display_name"], email=r["email"], avatarUrl=r["avatar_url"])
 
+    def create_account(self, user: User, influencer: Influencer | None) -> None:
+        """A signed-up account (Clerk): the user row and, for influencers, an empty profile HypeUp fills in later."""
+        with self.conn() as c, db.transaction(c):
+            c.execute("INSERT INTO users VALUES (?, ?, ?, ?, ?)",
+                      (user.id, user.role, user.displayName, user.email, user.avatarUrl))
+            if influencer is not None:
+                i = influencer
+                c.execute("INSERT INTO influencers VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                          (i.id, i.userId, i.handle, i.platform, i.zone, db.dumps(i.tags), i.followers, i.avgViews,
+                           i.engagementRatio, i.avatarUrl, 0))
+
     def get_user(self, user_id: str) -> User | None:
         with self.conn() as c:
             r = c.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()

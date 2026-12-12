@@ -5,7 +5,8 @@ import { useRouter } from "next/navigation";
 import { ArrowRight, Buildings, CaretRight, CheckCircle, Megaphone, Play, SealCheck, UserCircle, UsersThree } from "@phosphor-icons/react";
 import type { AccountRole } from "@contracts/types";
 import { ACCOUNTS } from "@/lib/accounts";
-import { api, writeSession } from "@/lib/api";
+import { api, clerkEnabled, isMock, writeSession } from "@/lib/api";
+import { ClerkGate, ClerkRoleActions } from "./clerk-auth";
 import { useAction } from "@/lib/hooks";
 
 // Hero artwork, served from web/public.
@@ -41,15 +42,22 @@ export function Landing() {
   const router = useRouter();
   const { busy, message, run } = useAction();
   useEffect(() => { if (window.location.hash === "#accounts") reveal(roles); }, []);
+  // One-click demo accounts only locally (or offline); a public site with Clerk uses real sign-in only.
+  // Without Clerk configured they stay, or nobody could sign in.
+  const [demo, setDemo] = useState(isMock || !clerkEnabled);
+  useEffect(() => { if (["localhost", "127.0.0.1"].includes(window.location.hostname)) setDemo(true); }, []);
 
   const signIn = (userId: string, role: AccountRole) => run(async () => {
     writeSession(await api.login(userId));
     router.push(role === "BRAND" ? "/brand" : "/influencer");
   });
-  const accounts = (role: AccountRole) => <div className="role-accounts">
-    {ACCOUNTS.filter(account => account.role === role).map((account, i) => <button key={account.userId} type="button" disabled={busy}
-      className={i ? "button" : "button primary"} onClick={() => signIn(account.userId, role)}>Continue as {account.name}<small>{account.detail}</small></button>)}
-  </div>;
+  const accounts = (role: AccountRole) => <>
+    {clerkEnabled && <ClerkRoleActions role={role} />}
+    {demo && <div className="role-accounts">
+      {ACCOUNTS.filter(account => account.role === role).map((account, i) => <button key={account.userId} type="button" disabled={busy}
+        className={i || clerkEnabled ? "button" : "button primary"} onClick={() => signIn(account.userId, role)}>Continue as {account.name}<small>{clerkEnabled ? "Demo account" : account.detail}</small></button>)}
+    </div>}
+  </>;
 
   return <div className="landing">
     <header className="landing-nav">
@@ -79,6 +87,7 @@ export function Landing() {
             {accounts("INFLUENCER")}
           </div>
         </div>
+        {clerkEnabled && <ClerkGate />}
         {message && <p className="error" role="alert">{message}</p>}
       </section>
     </main>

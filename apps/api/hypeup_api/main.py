@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from contracts.schemas import TAGS, Campaign, Influencer, User
 
-from . import audit, clips, events, oauth, offers, payouts, submissions, suggestions
+from . import accounts, audit, clips, events, oauth, offers, payouts, submissions, suggestions
 from .auth import current_user, get_store, make_token
 from .config import Settings
 from .errors import ApiError, install, not_found
@@ -55,6 +55,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ---- accounts
     @app.post("/auth/login", response_model=LoginResponse)
     def login(body: LoginRequest, store: Store = Depends(get_store)) -> LoginResponse:
+        if not settings.demo_login:
+            raise ApiError(403, "DEMO_LOGIN_DISABLED", "Demo accounts are only available locally. Sign in with your account.")
         user = store.get_user(body.userId)
         if user is None:
             raise ApiError(400, "UNKNOWN_USER", "No seeded account with this id (see contracts/fixtures/users.json)")
@@ -75,6 +77,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(suggestions.router)
     app.include_router(clips.router)
     app.include_router(oauth.router)
+    app.include_router(accounts.router)
 
     # ---- events: list and read (create, edit, close in events.py)
     @app.get("/campaigns", response_model=list[Campaign], response_model_exclude_none=True)

@@ -4,3 +4,4 @@ python-multipart>=0.0.9
 httpx>=0.27
 pydantic>=2.10,<3
 pytest>=8
+PyJWT[crypto]>=2.8

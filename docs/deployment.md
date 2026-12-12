@@ -80,3 +80,23 @@ With `METRICS_SOURCE=tiktok`, the views rule reads the post's real views through
 - A Railway redeploy briefly stops the service, because only one deployment can mount the volume at a time.
 - Railway marks config-as-code (`railway.json`) as deprecated from 2027-01-01; it works until then.
 - Demo logins (no passwords) on a public URL let anyone act as any seeded account. Acceptable for a judged demo with fake data only; real sign-in comes before real users.
+
+## Sign-in with Clerk
+
+> [2026-12-12 16:54] [@david] Built in the fork: brands and influencers create accounts and sign in with Clerk (email + password; Google and TikTok can be switched on in Clerk). One-click demo accounts stay for localhost and offline mode only, once Clerk is configured.
+
+**How it works.** The web app shows Clerk's sign-up / sign-in windows. After the first sign-in the person picks brand or influencer once (or it's taken from the card they signed up from), and the api creates their HypeUp account (`POST /auth/onboard`); influencers start with an empty profile (handle and numbers from connecting TikTok, tags from HypeUp). Every api call carries Clerk's short-lived session token; the api checks it against Clerk's public keys (no Clerk secret on the backend). `GET /auth/config` says what's available.
+
+**Setup (account owner):** create a free Clerk application (Hobby, no card) with **Email + password** on; optionally Google and TikTok (TikTok needs our TikTok app's key and secret). Then:
+
+| Where | Variable | Value |
+| --- | --- | --- |
+| Vercel | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | `pk_test_...` from Clerk → API keys |
+| Vercel | `CLERK_SECRET_KEY` | `sk_test_...` (server side only; never in the browser or git) |
+| Railway | `CLERK_PUBLISHABLE_KEY` | same `pk_test_...` |
+| Railway | `DEMO_LOGIN` | `false` (no one-click accounts on the public site) |
+| Railway | `CLERK_AUTHORIZED_PARTIES` | optional; defaults to `API_CORS_ORIGINS` |
+
+Locally: put `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY` in the fork's `.env` to try Clerk next to the demo accounts.
+
+**Limits:** Clerk's free plan allows up to 3 social sign-in methods and 50,000 monthly retained users. TikTok does not give apps the user's email, and TikTok sign-in doesn't work on localhost.

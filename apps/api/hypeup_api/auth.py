@@ -9,6 +9,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from contracts.schemas import User
 
+from . import clerk
 from .errors import ApiError, forbidden
 from .store import Store
 
@@ -31,17 +32,31 @@ def get_store(request: Request) -> Store:
 
 # A declared bearer scheme (not a plain header parameter): the /docs page then shows an "Authorize" button and sends
 # the token. Browsers and Swagger UI drop a header parameter named "Authorization", so that never reached the api.
-bearer = HTTPBearer(auto_error=False, description="Paste the token from POST /auth/login (without 'Bearer').")
+bearer = HTTPBearer(auto_error=False, description="A Clerk session token, or locally the token from POST /auth/login "
+                                                     "(without 'Bearer').")
 
 
-def current_user(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
-                 store: Store = Depends(get_store)) -> User:
+def signed_in_id(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> str:
+    """Who is calling: a Clerk user id (verified Clerk token) or a demo account id (demo token, if demo login is on)."""
+    settings = request.app.state.settings
     if credentials is None or credentials.scheme.lower() != "bearer":
-        raise ApiError(401, "UNAUTHORIZED", "Missing bearer token; sign in with POST /auth/login")
-    user_id = read_token(credentials.credentials.strip(), request.app.state.settings.token_secret)
-    user = store.get_user(user_id) if user_id else None
-    if user is None:
+        raise ApiError(401, "UNAUTHORIZED", "Sign in to continue")
+    token = credentials.credentials.strip()
+    if clerk.looks_like_jwt(token):
+        try:
+            return clerk.verify(settings, token)["sub"]
+        except clerk.ClerkError as error:
+            raise ApiError(401, "UNAUTHORIZED", str(error))
+    user_id = read_token(token, settings.token_secret) if settings.demo_login else None
+    if user_id is None:
         raise ApiError(401, "UNAUTHORIZED", "Invalid token")
+    return user_id
+
+
+def current_user(user_id: str = Depends(signed_in_id), store: Store = Depends(get_store)) -> User:
+    user = store.get_user(user_id)
+    if user is None:  # signed in with Clerk but hasn't chosen brand or influencer yet
+        raise ApiError(409, "ONBOARDING_REQUIRED", "Choose whether you're a brand or an influencer to finish signing up")
     return user
 
 

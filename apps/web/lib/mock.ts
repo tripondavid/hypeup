@@ -1,6 +1,6 @@
 import {
   RULE_KEYS, type AuditScorecard, type Campaign, type EventClip, type RuleCheckResult, type RuleKey, type RuleResult,
-  type Submission, type SuggestedInfluencer, type Tag, type User,
+  type Influencer, type Submission, type SuggestedInfluencer, type Tag, type User,
 } from "@contracts/types";
 import type { Api, NewCampaign, NewOffer, NewSubmission, TikTokConnection } from "./api";
 import { ApiError } from "./errors";
@@ -344,6 +344,9 @@ export class MockApi implements Api {
     return this.query(() => { throw new ApiError(503, "OAUTH_NOT_CONFIGURED", "Connecting TikTok needs the live server. It isn’t available in offline mode."); });
   }
   tiktokDisconnect() { return this.query((): TikTokConnection => ({ connected: false })); }
+  onboard(): Promise<{ user: User; influencer?: Influencer }> {
+    return Promise.reject(new ApiError(503, "CLERK_NOT_AVAILABLE", "Creating an account needs the live server."));
+  }
 }
 
 const free = (campaign: Campaign) => cents(campaign.escrowRemainingEur - campaign.committedEur);

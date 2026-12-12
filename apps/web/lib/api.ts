@@ -45,6 +45,8 @@ export interface Api {
   /** Where to send the browser to approve on TikTok. */
   tiktokStart(): Promise<{ authorizeUrl: string }>;
   tiktokDisconnect(): Promise<TikTokConnection>;
+  /** Clerk sign-up, once: brand or influencer. */
+  onboard(input: { role: "BRAND" | "INFLUENCER"; displayName: string; email?: string }): Promise<{ user: User; influencer?: Influencer }>;
 }
 
 const BASE = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
@@ -53,7 +55,15 @@ export const isMock = process.env.NEXT_PUBLIC_USE_MOCK !== "false";
 
 // sessionStorage: a brand tab and an influencer tab can stay signed in side by side.
 const SESSION = "hypeup-session";
-export type Session = { token: string; user: User };
+/** clerk: signed in with Clerk; the token then comes fresh from Clerk on every call (Clerk tokens last ~1 minute). */
+export type Session = { token: string; user: User; clerk?: boolean };
+export const clearSession = () => sessionStorage.removeItem(SESSION);
+
+/** Set by the Clerk bridge while someone is signed in with Clerk (fork). */
+let tokenProvider: (() => Promise<string | null>) | null = null;
+export const setTokenProvider = (provider: typeof tokenProvider) => { tokenProvider = provider; };
+/** Clerk sign-in is offered when the web app has a Clerk publishable key. */
+export const clerkEnabled = Boolean(process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY);
 export function readSession(): Session | null {
   try { return JSON.parse(sessionStorage.getItem(SESSION) ?? "null"); } catch { return null; }
 }
@@ -63,7 +73,7 @@ export const writeSession = (session: Session) => sessionStorage.setItem(SESSION
 export const serverUrl = (url: string) => url.startsWith("/media/") ? BASE + url : url;
 
 async function call<T>(method: string, path: string, body?: object | FormData): Promise<T> {
-  const token = readSession()?.token;
+  const token = (await tokenProvider?.()) || readSession()?.token;
   const form = body instanceof FormData;
   let response: Response;
   try {
@@ -121,6 +131,7 @@ const httpApi: Api = {
   tiktokStatus: () => call("GET", "/oauth/tiktok/status"),
   tiktokStart: () => call("GET", "/oauth/tiktok/start"),
   tiktokDisconnect: () => call("DELETE", "/oauth/tiktok"),
+  onboard: input => call("POST", "/auth/onboard", input),
 };
 
 export const api: Api = isMock ? new MockApi(() => readSession()?.token) : httpApi;

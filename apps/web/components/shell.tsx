@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { CalendarBlank, EnvelopeSimple, FilmSlate, Plus, Wallet } from "@phosphor-icons/react";
 import type { AccountRole, Influencer, User } from "@contracts/types";
 import { api, isMock, readSession } from "@/lib/api";
+import { ClerkSignOut } from "./clerk-auth";
 import { ApiError } from "@/lib/errors";
 import { useLoad } from "@/lib/hooks";
 import { MockApi } from "@/lib/mock";
@@ -69,7 +70,7 @@ function Workspace({ role, children }: { role: AccountRole; children: ReactNode 
       <div className="account">
         <span className="who"><strong>{me?.user.displayName}</strong>{me?.influencer && <span className="muted"> {me.influencer.handle}</span>}</span>
         {isMock && <button className="text-button quiet" onClick={reset}>Reset demo data</button>}
-        <Link className="text-button" href="/#accounts">Switch account</Link>
+        {readSession()?.clerk ? <ClerkSignOut /> : <Link className="text-button" href="/#accounts">Switch account</Link>}
       </div>
     </aside>
     <main id="main" tabIndex={-1}>

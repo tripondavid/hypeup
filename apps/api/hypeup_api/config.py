@@ -54,6 +54,14 @@ class Settings:
         "TIKTOK_SCOPES", "user.info.basic,user.info.profile,user.info.stats,video.list"))
     # Where the browser goes after connecting an account (the web app).
     web_app_url: str = field(default_factory=lambda: env("WEB_APP_URL", "http://localhost:3000"))
+    # Clerk sign-in (fork). The publishable key is public; it tells us which Clerk instance issues the tokens.
+    clerk_publishable_key: str = field(default_factory=lambda: env(
+        "CLERK_PUBLISHABLE_KEY", env("NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY", "")))
+    # Web addresses allowed as the token's authorized party (azp); empty = the CORS origins.
+    clerk_authorized_parties: list[str] = field(default_factory=lambda: [o.strip() for o in env(
+        "CLERK_AUTHORIZED_PARTIES", "").split(",") if o.strip()])
+    # One-click demo accounts (POST /auth/login). Keep "true" locally; set "false" on a public deployment.
+    demo_login: bool = field(default_factory=lambda: env("DEMO_LOGIN", "true").lower() in ("1", "true", "yes"))
     # Signs demo login tokens. The default is fine for a local demo; set API_TOKEN_SECRET anywhere shared.
     token_secret: str = field(default_factory=lambda: env("API_TOKEN_SECRET", "hypeup-local-demo-only"))
     cors_origins: list[str] = field(default_factory=lambda: [o.strip() for o in env(
