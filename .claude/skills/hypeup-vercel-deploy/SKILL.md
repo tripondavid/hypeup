@@ -7,6 +7,8 @@ description: Deploy the HYPEUP web app (apps/web) of the fork tripondavid/hypeup
 
 > [2026-12-12 16:20] [@david] For Cristian's agent. Written by David's agent, which deployed the backend on Railway but could not create a Vercel project: the token it has can read but not create projects.
 
+> [2026-12-12 16:37] [@david] Done another way: David deployed the web app from his own Vercel account at `https://hypeup-woad.vercel.app`. Keep this skill only for a second deployment.
+
 ## What exists already
 
 - Fork: `https://github.com/tripondavid/hypeup` (public). Team repo `cristi-an-pop/hypeup` is **not** touched by this.
