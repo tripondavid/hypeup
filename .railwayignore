@@ -1,0 +1,12 @@
+# Railway builds the backend image (deploy/backend.Dockerfile). Never upload .env.
+.env
+.env.*
+.git
+**/node_modules
+**/.next
+**/.venv
+**/__pycache__
+apps/web
+uploads
+tmp
+*.db
