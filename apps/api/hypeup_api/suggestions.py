@@ -96,8 +96,15 @@ def rank(campaign: Campaign, influencers: list[Influencer], limit: int) -> list[
 def suggested_influencers(campaign_id: str, limit: int = Query(default=10, ge=1, le=50), user: User = Depends(brand_user),
                           store: Store = Depends(get_store)) -> list[SuggestedInfluencer]:
     campaign = owned_campaign(store, campaign_id, user)
-    rows = rank(campaign, store.list_influencers(), limit)
-    accounts = verified_accounts(store, [row.influencer.id for row in rows])
+    everyone = store.list_influencers()
+    rows = rank(campaign, everyone, limit)
+    accounts = verified_accounts(store, [i.id for i in everyone])
+    # New creators have no tags yet, so ranking can't match them. Verified ones still show, after the matches.
+    listed = {row.influencer.id for row in rows}
+    newcomers = [SuggestedInfluencer(influencer=i, score=0, reasons=["New creator: no tags yet"])
+                 for i in everyone if i.id in accounts and i.id not in listed and not i.tags]
+    newcomers.sort(key=lambda row: -max((a.audience or 0) for a in accounts[row.influencer.id]))
+    rows = (rows + newcomers)[:max(limit, len(rows))]
     return [row.model_copy(update={"verified": accounts.get(row.influencer.id, [])}) for row in rows]
 
 

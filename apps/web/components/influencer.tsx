@@ -100,13 +100,36 @@ function YouTubePanel() {
 
 /** The influencer's profile as HypeUp sees it. Tags are read-only: HypeUp sets them from the profile. */
 function ProfileTags({ influencer }: { influencer: Influencer }) {
+  const facts = [influencer.handle, PLATFORM[influencer.platform], influencer.zone, `${influencer.followers.toLocaleString()} followers`];
   return <section className="panel stack tight" aria-label="Your profile">
     <div className="between">
-      <div><h2>Your tags</h2><p className="muted">{influencer.handle} · {PLATFORM[influencer.platform]} · {influencer.zone} · {influencer.followers.toLocaleString()} followers</p></div>
+      <div><h2>Your tags</h2><p className="muted">{facts.filter(Boolean).join(" · ")}</p></div>
     </div>
-    <div className="chips">{influencer.tags.map(tag => <span key={tag} className="chip on">{tag}</span>)}</div>
+    {influencer.tags.length
+      ? <div className="chips">{influencer.tags.map(tag => <span key={tag} className="chip on">{tag}</span>)}</div>
+      : <p className="muted">No tags yet. Brands still find you through your verified accounts below.</p>}
     <p className="muted">HypeUp sets these from your profile, and brands find you by them. Events that share a tag are highlighted below.</p>
+    <BrandView />
   </section>;
+}
+
+/** What brands see next to your name: one badge per connected account, with numbers from TikTok or YouTube. */
+function BrandView() {
+  const { data } = useLoad(async () => {
+    const [tiktok, youtube] = await Promise.allSettled([api.tiktokStatus(), api.youtubeStatus()]);
+    return { tiktok: tiktok.status === "fulfilled" ? tiktok.value : undefined, youtube: youtube.status === "fulfilled" ? youtube.value : undefined };
+  }, "brand-view", 15000);
+  if (!data) return null;
+  const badges = [
+    data.tiktok?.connected && data.tiktok.username ? `✓ Verified TikTok @${data.tiktok.username}${data.tiktok.followers != null ? ` · ${data.tiktok.followers.toLocaleString()} followers` : ""}` : "",
+    data.youtube?.connected ? `✓ Verified YouTube ${data.youtube.handle ?? data.youtube.title ?? ""}${data.youtube.subscribers != null ? ` · ${data.youtube.subscribers.toLocaleString()} subscribers` : ""}` : "",
+  ].filter(Boolean);
+  return <div className="stack tight">
+    <strong>How brands see you</strong>
+    {badges.length
+      ? <div className="row">{badges.map(text => <Badge key={text} tone="good">{text}</Badge>)}</div>
+      : <p className="muted">Connect TikTok or YouTube below to get a Verified badge next to your name.</p>}
+  </div>;
 }
 
 export function InfluencerEvents() {

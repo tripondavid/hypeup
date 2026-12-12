@@ -128,3 +128,16 @@ def test_brands_see_verified_accounts_in_suggestions(tmp_path, monkeypatch):
         ("TIKTOK", "@andrei.real", 190000), ("YOUTUBE", "@andreivibes", 12400)]
     assert all(r["verified"] == [] for r in rows if r["influencer"]["id"] != "inf_andrei_tiktok")
     assert "token" not in str(andrei).lower()
+
+
+def test_verified_creator_without_tags_still_reaches_brands(tmp_path, monkeypatch):
+    client, app = make(tmp_path, **GOOGLE)
+    use(monkeypatch, FakeGoogle())
+    with app.state.store.conn() as c:  # a new creator: no tags, like every fresh sign-up
+        c.execute("UPDATE influencers SET tags = '[]' WHERE id = 'inf_andrei_tiktok'")
+    rows = lambda: client.get("/campaigns/cmp_sunwave_volt/suggested-influencers", headers=auth(client, "usr_brand_volt")).json()
+    assert "inf_andrei_tiktok" not in [r["influencer"]["id"] for r in rows()]  # unverified and untagged: not listed
+    connect(client)
+    listed = rows()
+    assert listed[-1]["influencer"]["id"] == "inf_andrei_tiktok" and listed[-1]["score"] == 0
+    assert listed[-1]["reasons"] == ["New creator: no tags yet"] and listed[-1]["verified"][0]["platform"] == "YOUTUBE"
