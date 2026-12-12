@@ -9,7 +9,7 @@ from pydantic import AnyHttpUrl, BaseModel, Field, ValidationError
 
 from contracts.schemas import AuditScorecard, SocialPlatform, Submission, User
 
-from . import clock, db, media, payouts, uploads
+from . import clock, db, limits, media, payouts, uploads
 from .audit import run_audit
 from .auth import brand_user, current_user, get_store, influencer_user
 from .errors import ApiError, forbidden, not_found
@@ -68,8 +68,8 @@ def submit_video(request: Request, background: BackgroundTasks, video: UploadFil
     offer_id = body.offerId or store.open_accepted_offer(campaign.id, profile.id)  # forgot to pick it: attach it
 
     submission_id = new_id("sub")
-    path, url = uploads.save(video, request.app.state.settings.uploads_dir, "submissions", submission_id,
-                             uploads.VIDEO_TYPES, uploads.MAX_VIDEO_BYTES)
+    limits.check_uploads(store, request.app.state.settings, user)
+    path, url = uploads.save_video(video, request.app.state.settings, "submissions", submission_id)
     if not media.duration_sec(path):  # not a playable MP4: never let it reach a payout
         path.unlink(missing_ok=True)
         raise ApiError(400, "UNREADABLE_VIDEO", "This file is not a playable .mp4 video")

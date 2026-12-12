@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from contracts.schemas import AspectRatio, ClipMode, EventClip, Footage, User
 
-from . import clock, media, uploads, worker
+from . import clock, limits, media, uploads, worker
 from .auth import brand_user, current_user, get_store
 from .config import FIXTURES_DIR, Settings
 from .errors import ApiError, forbidden, not_found
@@ -40,8 +40,8 @@ def upload_footage(campaign_id: str, request: Request, video: UploadFile = File(
                    store: Store = Depends(get_store)) -> Footage:
     owned_campaign(store, campaign_id, user)
     footage_id = new_id("ftg")
-    path, url = uploads.save(video, request.app.state.settings.uploads_dir, "footage", footage_id,
-                             uploads.VIDEO_TYPES, uploads.MAX_VIDEO_BYTES)
+    limits.check_uploads(store, request.app.state.settings, user)
+    path, url = uploads.save_video(video, request.app.state.settings, "footage", footage_id)
     duration = media.duration_sec(path)
     if not duration:
         path.unlink(missing_ok=True)

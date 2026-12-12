@@ -102,3 +102,18 @@ With `METRICS_SOURCE=tiktok`, the views rule reads the post's real views through
 Locally: put `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY` in the fork's `.env` to try Clerk next to the demo accounts.
 
 **Limits:** Clerk's free plan allows up to 3 social sign-in methods and 50,000 monthly retained users. TikTok does not give apps the user's email, and TikTok sign-in doesn't work on localhost.
+
+## Hardening (public deployment)
+
+> [2026-12-12 17:43] [@david] Added after a security review of the public setup.
+
+| Setting (Railway) | Value | Effect |
+| --- | --- | --- |
+| `DEMO_LOGIN` | `false` | No one-click demo accounts; old demo tokens refused |
+| `PUBLIC_DOCS` | unset | `/docs`, `/redoc`, `/openapi.json` hidden whenever demo login is off (`true` to show them) |
+| `MAX_VIDEO_MB` | `30` | Largest video or footage upload |
+| `MAX_STORAGE_MB` | `400` | All uploads together (the trial volume is 0.5 GB); beyond it uploads get `507 STORAGE_FULL` |
+| `UPLOADS_PER_DAY` | `20` | Videos + footage per account per 24 h (`429 RATE_LIMITED`) |
+| `EVENTS_PER_DAY` | `5` | New events per brand per 24 h |
+
+**Also needed (account owner):** in Clerk → Configure → Restrictions, make sign-up **invitation-only** or allowlist the team's emails, so strangers can't create accounts. **Still open before real users:** encrypted TikTok tokens, real rate limiting, an account-deletion route, private storage with expiring links for uploads.

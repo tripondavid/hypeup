@@ -11,7 +11,7 @@ from pydantic import AnyHttpUrl, AwareDatetime, BaseModel, Field, ValidationErro
 
 from contracts.schemas import Campaign, CampaignRules, LedgerEntry, Submission, Tag, User
 
-from . import clock, db, payouts, uploads
+from . import clock, db, payouts, limits, uploads
 from .auth import brand_user, current_user, get_store
 from .errors import ApiError, forbidden, not_found
 from .store import Store, new_id
@@ -61,9 +61,9 @@ def create_event(request: Request, logo: UploadFile = File(...), data: str = For
         raise ApiError(400, "BAD_REQUEST", "endsAt must be in the future")
     if event.maxVideosPerInfluencer > event.maxVideos:
         raise ApiError(400, "BAD_REQUEST", "maxVideosPerInfluencer cannot exceed maxVideos")
+    limits.check_events(store, request.app.state.settings, user)
     campaign_id = new_id("cmp")
-    _, logo_url = uploads.save(logo, request.app.state.settings.uploads_dir, "logos", campaign_id,
-                               uploads.IMAGE_TYPES, uploads.MAX_IMAGE_BYTES)
+    _, logo_url = uploads.save_image(logo, request.app.state.settings, "logos", campaign_id)
     budget = event.payoutPerVideoEur * event.maxVideos
     campaign = Campaign(id=campaign_id, brandId=user.id, orgName=user.displayName, logoUrl=logo_url, title=event.title,
                         description=event.description, websiteUrl=str(event.websiteUrl),

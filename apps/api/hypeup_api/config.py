@@ -62,12 +62,22 @@ class Settings:
         "CLERK_AUTHORIZED_PARTIES", "").split(",") if o.strip()])
     # One-click demo accounts (POST /auth/login). Keep "true" locally; set "false" on a public deployment.
     demo_login: bool = field(default_factory=lambda: env("DEMO_LOGIN", "true").lower() in ("1", "true", "yes"))
+    # Hardening for a public deployment (0 = no limit). See docs/deployment.md.
+    max_video_mb: int = field(default_factory=lambda: int(env("MAX_VIDEO_MB", "100")))
+    max_storage_mb: int = field(default_factory=lambda: int(env("MAX_STORAGE_MB", "0")))  # all of uploads/
+    uploads_per_day: int = field(default_factory=lambda: int(env("UPLOADS_PER_DAY", "0")))  # videos + footage, per account
+    events_per_day: int = field(default_factory=lambda: int(env("EVENTS_PER_DAY", "0")))  # per brand
+    # The /docs test page and the API map; default: only where demo login is on (locally).
+    public_docs: bool | None = field(default_factory=lambda: (lambda v: None if v == "" else v.lower() in ("1", "true", "yes"))(
+        env("PUBLIC_DOCS", "")))
     # Signs demo login tokens. The default is fine for a local demo; set API_TOKEN_SECRET anywhere shared.
     token_secret: str = field(default_factory=lambda: env("API_TOKEN_SECRET", "hypeup-local-demo-only"))
     cors_origins: list[str] = field(default_factory=lambda: [o.strip() for o in env(
         "API_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",") if o.strip()])
 
     def __post_init__(self) -> None:
+        if self.public_docs is None:
+            self.public_docs = self.demo_login
         if not Decimal(0) <= self.platform_fee_pct <= Decimal(100):
             raise ValueError("PLATFORM_FEE_PCT must be between 0 and 100")
         if self.metrics_source not in ("cache", "tiktok"):

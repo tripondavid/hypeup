@@ -41,7 +41,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     audit.resume_unfinished(store, settings)
     settings.uploads_dir.mkdir(parents=True, exist_ok=True)
 
-    app = FastAPI(title="HYPEUP api", version="0.1.0")
+    docs = settings.public_docs  # hidden on a public deployment (demo login off) unless PUBLIC_DOCS=true
+    app = FastAPI(title="HYPEUP api", version="0.1.0", docs_url="/docs" if docs else None,
+                  redoc_url="/redoc" if docs else None, openapi_url="/openapi.json" if docs else None)
     app.state.settings, app.state.store = settings, store
     install(app)
     app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"],
