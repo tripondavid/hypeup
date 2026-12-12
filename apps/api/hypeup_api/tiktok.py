@@ -24,6 +24,11 @@ AUTHORIZE_URL = "https://www.tiktok.com/v2/auth/authorize/"
 TOKEN_URL = "https://open.tiktokapis.com/v2/oauth/token/"  # to verify
 USER_INFO_URL = "https://open.tiktokapis.com/v2/user/info/"
 VIDEO_LIST_URL = "https://open.tiktokapis.com/v2/video/list/"
+# Content Posting API, "upload" flow: the video lands in the creator's TikTok inbox as a draft; they finish and post it
+# in the TikTok app. Needs the video.upload scope (Content Posting API product). Unaudited apps can't post publicly.
+INBOX_INIT_URL = "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/"
+PUBLISH_STATUS_URL = "https://open.tiktokapis.com/v2/post/publish/status/fetch/"
+UPLOAD_SCOPE = "video.upload"
 USER_FIELDS = "open_id,display_name,avatar_url,username,is_verified,follower_count,likes_count,video_count"
 VIDEO_FIELDS = "id,view_count,like_count,comment_count,share_url"  # stats fields to verify
 VIDEO_ID = re.compile(r"/video/(\d+)")
@@ -121,3 +126,21 @@ def find_video(access_token: str, video_id: str, max_pages: int = 5) -> dict | N
             return None
         cursor = data.get("cursor")
     return None
+
+
+def upload_to_inbox(access_token: str, path) -> str:
+    """Sends a local MP4 to the creator's TikTok inbox (FILE_UPLOAD, one chunk). Returns TikTok's publish_id."""
+    data = path.read_bytes()
+    size = len(data)
+    init = _json(httpx.post(INBOX_INIT_URL, json={"source_info": {
+        "source": "FILE_UPLOAD", "video_size": size, "chunk_size": size, "total_chunk_count": 1}},
+        headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json; charset=UTF-8"},
+        timeout=TIMEOUT)).get("data", {})
+    if not init.get("upload_url") or not init.get("publish_id"):
+        raise TikTokError("TikTok did not return an upload address")
+    put = httpx.put(init["upload_url"], content=data, headers={
+        "Content-Type": "video/mp4", "Content-Length": str(size), "Content-Range": f"bytes 0-{size - 1}/{size}"},
+        timeout=120)
+    if put.is_error:
+        raise TikTokError(f"TikTok upload failed with HTTP {put.status_code}")
+    return init["publish_id"]

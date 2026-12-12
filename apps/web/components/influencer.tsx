@@ -19,6 +19,7 @@ import { ClipCard } from "./clips";
 import { useAccount } from "./shell";
 import { Back, Badge, EventLogo, Ledger, VideoPicker, Waiting } from "./ui";
 import { VerifiedMark, VerifiedStats } from "./verified";
+import { SharePanel } from "./publish";
 
 const TIKTOK_RESULT: Record<string, string> = {
   expired: "That TikTok link expired. Press Connect TikTok again.",
@@ -217,7 +218,7 @@ export function InfluencerEvent({ id, retry }: { id: string; retry?: string }) {
     </div>
     {clips.length > 0 && <section className="stack" style={{ marginTop: 26 }}>
       <h2>Clips from the event you can post</h2>
-      <div className="clips">{clips.map(clip => <ClipCard key={clip.id} clip={clip} />)}</div>
+      <div className="clips">{clips.map(clip => <ClipCard key={clip.id} clip={clip} extra={<SharePanel clipId={clip.id} compact />} />)}</div>
     </section>}
   </>;
 }

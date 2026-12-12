@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Broadcast, DownloadSimple, FilmStrip, Trash, UploadSimple } from "@phosphor-icons/react";
@@ -151,8 +151,8 @@ function cutFor(clip: EventClip) {
 /** Titles the ai-worker gives when no AI has looked at the clip. Its reason is then only a placeholder. */
 const UNTAGGED = / at \d+:\d\d$/;
 
-export function ClipCard({ clip, editable = false, onChange, onDelete }: {
-  clip: EventClip; editable?: boolean; onChange?: () => void; onDelete?: (id: string) => Promise<void>;
+export function ClipCard({ clip, editable = false, onChange, onDelete, extra }: {
+  clip: EventClip; editable?: boolean; onChange?: () => void; onDelete?: (id: string) => Promise<void>; extra?: ReactNode;
 }) {
   const [hook, setHook] = useState<string>();
   const [showHook, setShowHook] = useState(true);
@@ -194,6 +194,7 @@ export function ClipCard({ clip, editable = false, onChange, onDelete }: {
         </form>)}
       <div className="row clip-actions">
         <a className="button primary" href={serverUrl(clip.clipUrl)} download><DownloadSimple size={18} aria-hidden />Download</a>
+        {extra}
         {onDelete && <button type="button" className="button delete-clip" disabled={busy} onClick={() => {
           clear();
           setDeleting(true);

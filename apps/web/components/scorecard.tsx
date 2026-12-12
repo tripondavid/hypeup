@@ -4,6 +4,7 @@ import Link from "next/link";
 import { approval } from "@/lib/payouts";
 import { TopUpDialog } from "./top-up";
 import { useState } from "react";
+import { SharePanel } from "./publish";
 import { CheckCircle, CircleDashed, CircleNotch, Clock, MinusCircle, Warning, XCircle } from "@phosphor-icons/react";
 import { RULE_KEYS, type AccountRole, type AuditedFrame, type AuditScorecard, type Submission } from "@contracts/types";
 import { api, isMock } from "@/lib/api";
@@ -39,6 +40,7 @@ export function SubmissionScreen({ id, viewer }: { id: string; viewer: AccountRo
           <p className="row muted">{PLATFORM[submission.platform]}{submission.postUrl && /^https?:/.test(submission.postUrl)
             && <a className="text-button" href={submission.postUrl} target="_blank" rel="noreferrer">Open the post</a>}</p>
         </section>
+        {viewer === "INFLUENCER" && <SharePanel submissionId={submission.id} caption={submission.caption} />}
         {card && <Evidence card={card} />}
       </div>
     </div>

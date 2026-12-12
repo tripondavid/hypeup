@@ -51,7 +51,7 @@ class Settings:
     tiktok_client_secret: str = field(default_factory=lambda: env("TIKTOK_CLIENT_SECRET", ""))
     tiktok_redirect_uri: str = field(default_factory=lambda: env("TIKTOK_REDIRECT_URI", ""))
     tiktok_scopes: str = field(default_factory=lambda: env(
-        "TIKTOK_SCOPES", "user.info.basic,user.info.profile,user.info.stats,video.list"))
+        "TIKTOK_SCOPES", "user.info.basic,user.info.profile,user.info.stats,video.list"))  # add ,video.upload once the Content Posting API is on
     # YouTube (Google OAuth, read-only). Redirect: https://<api-domain>/oauth/youtube/callback, registered in Google Cloud.
     google_client_id: str = field(default_factory=lambda: env("GOOGLE_CLIENT_ID", ""))
     google_client_secret: str = field(default_factory=lambda: env("GOOGLE_CLIENT_SECRET", ""))

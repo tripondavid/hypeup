@@ -29,6 +29,10 @@ const query = (filter?: AnalyticsFilter) => {
   return params.size ? `?${params}` : "";
 };
 
+export type PublishResult = {
+  platform: "TIKTOK" | "YOUTUBE"; status: "IN_TIKTOK_INBOX" | "PRIVATE_ON_YOUTUBE"; externalId: string; url?: string; note: string;
+};
+
 /** Every screen talks to this. Routes: contracts/api.md. */
 export interface Api {
   login(userId: string): Promise<{ token: string; user: User }>;
@@ -70,6 +74,8 @@ export interface Api {
   youtubeStatus(): Promise<YouTubeConnection>;
   youtubeStart(): Promise<{ authorizeUrl: string }>;
   youtubeDisconnect(): Promise<YouTubeConnection>;
+  /** Influencer: send one of their videos, or an event clip, to their TikTok drafts or YouTube (private). */
+  publish(input: { platform: "TIKTOK" | "YOUTUBE"; submissionId?: string; clipId?: string; caption?: string }): Promise<PublishResult>;
   /** Clerk sign-up, once: brand or influencer. */
   onboard(input: { role: "BRAND" | "INFLUENCER"; displayName: string; email?: string }): Promise<{ user: User; influencer?: Influencer }>;
   deleteClip(id: string): Promise<void>;
@@ -172,6 +178,7 @@ const httpApi: Api = {
   youtubeStatus: () => call("GET", "/oauth/youtube/status"),
   youtubeStart: () => call("GET", "/oauth/youtube/start"),
   youtubeDisconnect: () => call("DELETE", "/oauth/youtube"),
+  publish: input => call("POST", "/publish", input),
   onboard: input => call("POST", "/auth/onboard", input),
   deleteClip: key => call("DELETE", `/clips/${id(key)}`),
 };

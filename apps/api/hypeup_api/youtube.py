@@ -21,7 +21,10 @@ from .config import Settings
 AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 CHANNELS_URL = "https://www.googleapis.com/youtube/v3/channels"
-SCOPE = "https://www.googleapis.com/auth/youtube.readonly"
+READ_SCOPE = "https://www.googleapis.com/auth/youtube.readonly"
+UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
+SCOPE = f"{READ_SCOPE} {UPLOAD_SCOPE}"  # read the channel; upload videos as private (no edit or delete)
+UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
 STATE_PREFIX = "yt_"  # oauth_states is shared with TikTok; each callback only accepts its own states
 TIMEOUT = 20
 
@@ -104,3 +107,20 @@ def my_channel(access_token: str) -> dict | None:
         "subscribers": None if stats.get("hiddenSubscriberCount") else number("subscriberCount"),
         "views": number("viewCount"), "video_count": number("videoCount"),
     }
+
+
+def upload_private(access_token: str, path, title: str, description: str) -> str:
+    """Uploads a local MP4 to the creator's channel as PRIVATE (multipart). Returns the YouTube video id.
+    Google keeps uploads from unverified projects private anyway; the creator publishes from YouTube Studio."""
+    import json as _json_mod
+    boundary = "hypeup" + secrets.token_hex(8)
+    meta = {"snippet": {"title": title[:100] or "HypeUp video", "description": description[:5000], "categoryId": "22"},
+            "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False}}
+    body = (f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{_json_mod.dumps(meta)}\r\n"
+            f"--{boundary}\r\nContent-Type: video/mp4\r\n\r\n").encode() + path.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
+    answer = _json(httpx.post(UPLOAD_URL, params={"uploadType": "multipart", "part": "snippet,status"}, content=body,
+                              headers={"Authorization": f"Bearer {access_token}",
+                                       "Content-Type": f"multipart/related; boundary={boundary}"}, timeout=180))
+    if not answer.get("id"):
+        raise YouTubeError("YouTube did not return a video id")
+    return answer["id"]

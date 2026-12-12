@@ -125,3 +125,25 @@ def disconnect(user: User = Depends(influencer_user), store: Store = Depends(get
     with store.conn() as c:
         c.execute("DELETE FROM youtube_accounts WHERE influencer_id = ?", (profile.id,))
     return YouTubeConnection(connected=False)
+
+
+def access_token(store: Store, settings: Settings, influencer_id: str) -> tuple[str, str] | None:
+    """(valid access token, granted scope) for this influencer's YouTube, refreshing it if needed; None if not connected."""
+    from datetime import timedelta
+    with store.conn() as c:
+        r = c.execute("SELECT * FROM youtube_accounts WHERE influencer_id = ?", (influencer_id,)).fetchone()
+    if r is None:
+        return None
+    if clock.parse(r["access_expires_at"]) - timedelta(minutes=5) > clock.now():
+        return r["access_token"], r["scope"]
+    if not r["refresh_token"]:
+        return None
+    try:
+        tokens = youtube.refresh(settings, r["refresh_token"])
+    except Exception as failure:
+        log.warning("YouTube token refresh failed for %s: %s", influencer_id, failure)
+        return None
+    with store.conn() as c:
+        c.execute("UPDATE youtube_accounts SET access_token = ?, access_expires_at = ? WHERE influencer_id = ?",
+                  (tokens.access_token, clock.iso(tokens.access_expires_at), influencer_id))
+    return tokens.access_token, r["scope"]
