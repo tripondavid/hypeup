@@ -45,7 +45,8 @@ AccountRole = Literal["BRAND", "INFLUENCER"]
 AuditStatus = Literal["PENDING", "AUDITING", "AWAITING_METRICS", "VERIFIED", "REJECTED", "NEEDS_REVIEW"]
 # MUSIC_ONLY_FALLBACK: no speech found; spoken rules use the caption where allowed (see Pillar II doc).
 PipelineMode = Literal["TRANSCRIPT_TARGETED", "MUSIC_ONLY_FALLBACK"]
-OfferStatus = Literal["PENDING", "ACCEPTED", "DECLINED"]
+# WITHDRAWN: the brand took back an offer before the influencer answered (frees its money).
+OfferStatus = Literal["PENDING", "ACCEPTED", "DECLINED", "WITHDRAWN"]
 CampaignStatus = Literal["OPEN", "CLOSED"]
 SocialPlatform = Literal["TIKTOK", "INSTAGRAM"]
 LedgerEntryType = Literal["LOCK", "FEE", "RELEASE", "REFUND"]

@@ -172,3 +172,51 @@ def test_clips_and_render_endpoints_mock_mode(monkeypatch):
     assert out1.clipUrl != clips[0].clipUrl
     assert out1.clipUrl.startswith("/media/clips/")
     assert config.resolve_media_path(out1.clipUrl).exists()
+
+
+def test_clips_short_phrase_window_preserved_uncut(monkeypatch, tmp_path):
+    monkeypatch.setenv("MOCK_AI", "true")
+    config.ensure_ffmpeg_on_path()
+    short_mp4 = tmp_path / "phrase_12_5s.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-ss",
+            "0",
+            "-i",
+            str(FIXTURE_MP4),
+            "-t",
+            "12.5",
+            "-c",
+            "copy",
+            str(short_mp4),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+
+    client = TestClient(app)
+    resp = client.post(
+        "/clips",
+        json={
+            "footage": {
+                "id": "foot_phrase_12_5s",
+                "campaignId": "camp_volt",
+                "videoUrl": str(short_mp4),
+                "durationSec": 12.5,
+                "uploadedAt": "2026-12-12T15:36:00Z",
+            },
+            "footagePath": str(short_mp4),
+            "mode": "HIGHLIGHTS",
+            "aspectRatio": "9:16",
+            "maxClips": 1,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    clips = [EventClip.model_validate(item) for item in resp.json()]
+    actual_dur = round(clips_pipeline.probe_footage_sync(short_mp4).duration_sec, 2)
+    assert len(clips) == 1
+    assert clips[0].startSec == 0.0
+    assert clips[0].endSec == actual_dur

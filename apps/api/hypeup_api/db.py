@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from decimal import Decimal
 from pathlib import Path
@@ -58,7 +59,7 @@ CREATE TABLE IF NOT EXISTS offers (
   influencer_id TEXT NOT NULL REFERENCES influencers(id),
   offered_cents INTEGER NOT NULL CHECK (offered_cents > 0),  -- per video
   message TEXT NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('PENDING', 'ACCEPTED', 'DECLINED')),
+  status TEXT NOT NULL CHECK (status IN ('PENDING', 'ACCEPTED', 'DECLINED', 'WITHDRAWN')),
   created_at TEXT NOT NULL,
   video_count INTEGER NOT NULL DEFAULT 1 CHECK (video_count >= 1),
   videos_paid INTEGER NOT NULL DEFAULT 0 CHECK (videos_paid >= 0 AND videos_paid <= video_count)
@@ -151,6 +152,31 @@ def connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _allow_withdrawn(conn: sqlite3.Connection) -> None:
+    """Databases created before offers could be WITHDRAWN have an older CHECK constraint. SQLite can't change a CHECK in
+    place, so the table is rebuilt (SQLite's documented procedure: new table, copy, drop old, rename new)."""
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'offers'").fetchone()
+    if row is None or "WITHDRAWN" in row[0]:
+        return
+    create = re.search(r"CREATE TABLE IF NOT EXISTS offers \((.*?)\n\);", SCHEMA, re.S).group(1)
+    old_columns = [r[1] for r in conn.execute("PRAGMA table_info(offers)")]
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(f"CREATE TABLE offers_new ({create}\n)")
+        new_columns = [r[1] for r in conn.execute("PRAGMA table_info(offers_new)")]
+        names = ", ".join(c for c in old_columns if c in new_columns)
+        conn.execute(f"INSERT INTO offers_new ({names}) SELECT {names} FROM offers")
+        conn.execute("DROP TABLE offers")
+        conn.execute("ALTER TABLE offers_new RENAME TO offers")
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+
+
 def init(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = connect(path)
@@ -159,6 +185,7 @@ def init(path: Path) -> None:
         columns = {r[1] for r in conn.execute("PRAGMA table_info(submissions)")}
         if columns and "price_cents" not in columns:  # database created before this column existed
             conn.execute("ALTER TABLE submissions ADD COLUMN price_cents INTEGER")
+        _allow_withdrawn(conn)
         offer_columns = {r[1] for r in conn.execute("PRAGMA table_info(offers)")}
         if offer_columns and "video_count" not in offer_columns:
             conn.execute("ALTER TABLE offers ADD COLUMN video_count INTEGER NOT NULL DEFAULT 1 CHECK (video_count >= 1)")

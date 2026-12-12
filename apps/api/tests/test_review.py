@@ -249,3 +249,48 @@ def test_9_a_decided_video_never_goes_back_to_auditing(tmp_path):
     from hypeup_api.audit import run_audit
     run_audit(app.state.store, app.state.settings, sub_id, "/nonexistent.mp4")  # a second, stale audit of the same video
     assert get(client, sub_id)["status"] == "VERIFIED"
+
+
+# ---- brand withdraws a pending offer
+def test_withdraw_frees_the_money_and_pays_the_waiting_video(tmp_path):
+    """The 'Test' event case: €400 held, all of it promised to two unanswered offers, a normal video waiting."""
+    client, _ = make(tmp_path)
+    client.post(f"/campaigns/{EVENT}/top-up", headers=auth(client, "usr_brand_volt"), json={"amountEur": 100})
+    radu = offer(client, "inf_radu_instagram", price=100).json()
+    elena = offer(client, "inf_elena_tiktok", price=300).json()
+    assert event(client)["committedEur"] == 400.0
+    sub_id = submit(client, "usr_inf_andrei").json()["id"]
+    assert get(client, sub_id)["payoutStatus"] == "AWAITING_BUDGET"
+    withdrawn = client.post(f"/offers/{elena['id']}/withdraw", headers=auth(client, "usr_brand_volt"))
+    assert withdrawn.status_code == 200 and withdrawn.json()["status"] == "WITHDRAWN"
+    assert get(client, sub_id)["payoutStatus"] == "PAID"
+    after = event(client)
+    assert after["committedEur"] == 100.0 and after["escrowRemainingEur"] == 300.0  # Radu's €100 still promised
+    assert client.post(f"/offers/{elena['id']}/accept", headers=auth(client, "usr_inf_elena")).json()["error"]["code"] == "OFFER_ANSWERED"
+    assert radu["status"] == "PENDING"
+
+
+def test_only_pending_offers_of_your_own_event_can_be_withdrawn(tmp_path):
+    client, _ = make(tmp_path)
+    offer_id = _accept(client, "inf_andrei_tiktok", "usr_inf_andrei", 100)
+    accepted = client.post(f"/offers/{offer_id}/withdraw", headers=auth(client, "usr_brand_volt"))
+    assert accepted.status_code == 409 and accepted.json()["error"]["code"] == "OFFER_ANSWERED"
+    pending = offer(client, "inf_vlad_tiktok", price=50).json()["id"]
+    assert client.post(f"/offers/{pending}/withdraw", headers=auth(client, "usr_brand_nordic")).status_code == 403
+    assert client.post(f"/offers/{pending}/withdraw", headers=auth(client, "usr_inf_vlad")).status_code == 403
+    assert client.post("/offers/off_missing/withdraw", headers=auth(client, "usr_brand_volt")).status_code == 404
+
+
+def test_a_database_from_before_withdraw_is_upgraded(tmp_path):
+    """Old CHECK constraint without WITHDRAWN: the table is rebuilt on start, rows and links kept."""
+    from hypeup_api import db as db_module
+    path = tmp_path / "old.db"
+    old = db_module.SCHEMA.replace("'PENDING', 'ACCEPTED', 'DECLINED', 'WITHDRAWN'", "'PENDING', 'ACCEPTED', 'DECLINED'")
+    conn = sqlite3.connect(path)
+    conn.executescript(old)
+    conn.close()
+    client, app = make(tmp_path, database_path=path)  # seeds, then we add an offer the old way
+    offer_id = offer(client, "inf_vlad_tiktok", price=50).json()["id"]
+    with sqlite3.connect(path) as c:
+        assert "WITHDRAWN" in c.execute("SELECT sql FROM sqlite_master WHERE name = 'offers'").fetchone()[0]
+    assert client.post(f"/offers/{offer_id}/withdraw", headers=auth(client, "usr_brand_volt")).json()["status"] == "WITHDRAWN"

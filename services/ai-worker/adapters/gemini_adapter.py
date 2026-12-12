@@ -84,6 +84,35 @@ class TextAuditResult:
     output_tokens: int
 
 
+_USAGE_TOTALS: Dict[str, Any] = {
+    "calls": 0,
+    "input_tokens": 0,
+    "candidates_tokens": 0,
+    "thoughts_tokens": 0,
+    "output_tokens": 0,
+    "cost_usd": 0.0,
+}
+
+
+def reset_usage_telemetry() -> None:
+    """Reset accumulated Gemini token & cost counters."""
+    _USAGE_TOTALS.update(
+        {
+            "calls": 0,
+            "input_tokens": 0,
+            "candidates_tokens": 0,
+            "thoughts_tokens": 0,
+            "output_tokens": 0,
+            "cost_usd": 0.0,
+        }
+    )
+
+
+def get_usage_telemetry() -> Dict[str, Any]:
+    """Return a snapshot of accumulated Gemini token & cost counters."""
+    return {**_USAGE_TOTALS, "cost_usd": round(float(_USAGE_TOTALS["cost_usd"]), 6)}
+
+
 def _compute_cost(usage_metadata: Any) -> tuple[float, int, int]:
     if usage_metadata is None:
         return 0.0, 0, 0
@@ -92,6 +121,12 @@ def _compute_cost(usage_metadata: Any) -> tuple[float, int, int]:
     think_tok = int(getattr(usage_metadata, "thoughts_token_count", 0) or 0)
     out_tok = cand_tok + think_tok
     cost = (in_tok / 1_000_000.0) * _INPUT_USD_PER_1M + (out_tok / 1_000_000.0) * _OUTPUT_USD_PER_1M
+    _USAGE_TOTALS["calls"] += 1
+    _USAGE_TOTALS["input_tokens"] += in_tok
+    _USAGE_TOTALS["candidates_tokens"] += cand_tok
+    _USAGE_TOTALS["thoughts_tokens"] += think_tok
+    _USAGE_TOTALS["output_tokens"] += out_tok
+    _USAGE_TOTALS["cost_usd"] += cost
     return round(cost, 6), in_tok, out_tok
 
 
@@ -295,6 +330,7 @@ async def classify_clip_candidates(
             temperature=0.2,
         ),
     )
+    _compute_cost(response.usage_metadata)
     parsed = response.parsed
     if parsed is None:
         parsed = _ClipClassifySchema.model_validate_json(response.text)
@@ -324,6 +360,7 @@ async def suggest_tags_llm(
             temperature=0.1,
         ),
     )
+    _compute_cost(response.usage_metadata)
     parsed = response.parsed
     if parsed is None:
         parsed = _SuggestTagsSchema.model_validate_json(response.text)

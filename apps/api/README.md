@@ -47,6 +47,7 @@ The database is `hypeup.db` at the repo root (`DATABASE_URL`); it is created and
 | `GET /submissions/{id}`, `GET /submissions/{id}/scorecard` | The influencer who sent it and the event's brand. Scorecard is `404` until the audit finishes |
 | `GET /influencers/me/ledger` | The influencer's `RELEASE` rows (wallet history) |
 | `POST /offers`, `GET /offers` (`?campaignId=`), `POST /offers/{id}/accept`, `/decline` | Sending sets the price aside (`committedEur`); `409 BUDGET_EXHAUSTED` with `freeEur`/`neededEur` if it doesn't fit, `OFFER_PENDING` if one is waiting. `videoCount` (default 1) makes one offer pay for several videos: price × count is set aside, uploads are checked in parallel, the first ones to pass are paid, then `409 OFFER_COMPLETED`. Declining frees the money |
+| `POST /offers/{id}/withdraw` | Owner brand, only while `PENDING`: `WITHDRAWN`, frees the money, pays waiting videos |
 | `POST /campaigns/{id}/top-up` | `{amountEur, addVideos?}`: another `LOCK`; without `addVideos` it adds as many videos as the amount pays for; then pays `AWAITING_BUDGET` videos oldest first |
 | `POST /suggestions/tags` | Worker `/suggest-tags`; offline: keyword match on the predefined tags (English and Romanian words) |
 | `GET /campaigns/{id}/suggested-influencers` | Shared tags (60%), a city named in the event text (15%), engagement (25%), with reasons |

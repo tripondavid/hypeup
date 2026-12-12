@@ -101,3 +101,27 @@ def decline_offer(offer_id: str, request: Request, user: User = Depends(influenc
     offer = _answer(offer_id, user, store, accept=False)
     payouts.pay_waiting(store, request.app.state.settings, offer.campaignId)  # the freed money can pay waiting videos
     return offer
+
+
+@router.post("/offers/{offer_id}/withdraw", response_model=BlindOffer)
+def withdraw_offer(offer_id: str, request: Request, user: User = Depends(brand_user),
+                   store: Store = Depends(get_store)) -> BlindOffer:
+    """The brand takes back an offer nobody has answered yet: frees everything it set aside and pays videos that were
+    waiting for budget. Accepted offers stay binding (the influencer may already be filming)."""
+    store.close_expired()
+    offer = store.get_offer(offer_id)
+    if offer is None:
+        raise not_found("Offer")
+    owned_campaign(store, offer.campaignId, user)
+    total = db.cents(offer.offeredPayoutEur) * offer.videoCount
+    with store.conn() as c, db.transaction(c):
+        changed = c.execute("UPDATE offers SET status = 'WITHDRAWN' WHERE id = ? AND status = 'PENDING'",
+                            (offer_id,)).rowcount
+        if not changed:
+            raise ApiError(409, "OFFER_ANSWERED",
+                           f"Only an offer still waiting for an answer can be withdrawn (this one is "
+                           f"{store.get_offer(offer_id).status.lower()})")
+        c.execute("UPDATE campaigns SET committed_cents = committed_cents - ? WHERE id = ? AND committed_cents >= ?",
+                  (total, offer.campaignId, total))
+    payouts.pay_waiting(store, request.app.state.settings, offer.campaignId)
+    return store.get_offer(offer_id)

@@ -13,7 +13,8 @@ export type AccountRole = 'BRAND' | 'INFLUENCER';
 export type AuditStatus = 'PENDING' | 'AUDITING' | 'AWAITING_METRICS' | 'VERIFIED' | 'REJECTED' | 'NEEDS_REVIEW';
 // MUSIC_ONLY_FALLBACK: no speech found; spoken rules use the caption where allowed (see Pillar II doc).
 export type PipelineMode = 'TRANSCRIPT_TARGETED' | 'MUSIC_ONLY_FALLBACK';
-export type OfferStatus = 'PENDING' | 'ACCEPTED' | 'DECLINED';
+// WITHDRAWN: the brand took back an offer before the influencer answered (frees its money).
+export type OfferStatus = 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'WITHDRAWN';
 export type CampaignStatus = 'OPEN' | 'CLOSED';
 export type SocialPlatform = 'TIKTOK' | 'INSTAGRAM';
 export type LedgerEntryType = 'LOCK' | 'FEE' | 'RELEASE' | 'REFUND';

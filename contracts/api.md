@@ -53,6 +53,7 @@
 | `GET /offers` | any | query `?campaignId=` (brand) | `BlindOffer[]` | Influencers get their own offers. |
 | `POST /offers/{id}/accept` | INFLUENCER (recipient) | — | `BlindOffer` | `409` unless `PENDING`. |
 | `POST /offers/{id}/decline` | INFLUENCER (recipient) | — | `BlindOffer` | `409` unless `PENDING`. Releases `offeredPayoutEur × videoCount` from `committedEur`. |
+| `POST /offers/{id}/withdraw` | BRAND owner | — | `BlindOffer` | Only while `PENDING`: status `WITHDRAWN`, frees `offeredPayoutEur × videoCount` and pays videos waiting for budget. `409 OFFER_ANSWERED` once the influencer answered (accepted offers stay binding). |
 
 ### Submissions and verification (Pillar II)
 
@@ -121,3 +122,5 @@ On a finished audit the api, in one database transaction:
 > [2026-12-12 15:26] [@david] Offers can pay for several videos (`videoCount`, progress in `videosPaid`; status stays `ACCEPTED`). Uploads for an offer are checked in parallel and the first ones to pass are paid; `409 OFFER_COMPLETED` once all its videos are paid (replaces `OFFER_USED`).
 
 > [2026-12-12 15:28] [@david] Added `GET /campaigns/{id}/footage` (owner brand) to list an event's recordings.
+
+> [2026-12-12 15:53] [@david] Brands can withdraw a pending offer (`POST /offers/{id}/withdraw`, new status `WITHDRAWN`).

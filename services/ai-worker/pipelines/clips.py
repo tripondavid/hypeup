@@ -202,10 +202,30 @@ def build_candidate_windows(
     loudness_peaks: List[Tuple[float, float]],
     scene_changes: List[Tuple[float, float]],
     clip_len: float = 10.0,
+    max_clips: int = 3,
 ) -> List[CandidateWindow]:
-    """Combine loudness peaks, scene changes, and full-video coverage grid into 6-8 candidates."""
+    """Combine loudness peaks, scene changes, and full-video coverage grid into 6-8 candidates.
+
+    When 7.0 <= duration_sec <= 15.0 and max_clips == 1 (e.g. live phrase cuts),
+    preserve the full [0.0, duration_sec] window uncut.
+    """
     if duration_sec < 7.0:
         raise ValueError(f"Footage duration {duration_sec:.2f}s is shorter than minimum 7s clip length")
+
+    if max_clips == 1 and 7.0 <= duration_sec <= 15.0:
+        end = round(duration_sec, 2)
+        return [
+            CandidateWindow(
+                window_id="w1",
+                start_sec=0.0,
+                end_sec=end,
+                source_signal="grid",
+                signal_strength=1.0,
+                reason_tag="ARTIST_SPEECH",
+                title=f"Event moment (0s-{int(end)}s)",
+                hook_text=_DEFAULT_HOOKS["ARTIST_SPEECH"],
+            )
+        ]
 
     target_len = max(7.0, min(15.0, clip_len))
     raw_points: List[Tuple[float, str, float, ClipReasonTag]] = []
@@ -354,6 +374,7 @@ async def generate_clips(req) -> List[EventClip]:
         duration_sec=meta.duration_sec,
         loudness_peaks=loudness_peaks,
         scene_changes=scene_changes,
+        max_clips=req.maxClips,
     )
 
     work_dir = settings.uploads_dir / "clips" / "_work" / req.footage.id

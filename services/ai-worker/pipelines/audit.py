@@ -118,26 +118,30 @@ def _probe_video_duration(video_path: Path) -> float:
 
 def _extract_frame(video_path: Path, timestamp_sec: float, out_path: Path) -> bool:
     config.ensure_ffmpeg_on_path()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(
-        [
-            "ffmpeg",
-            "-y",
-            "-ss",
-            f"{max(0.0, timestamp_sec):.2f}",
-            "-i",
-            str(video_path),
-            "-frames:v",
-            "1",
-            "-q:v",
-            "2",
-            str(out_path),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
-    return proc.returncode == 0 and out_path.exists() and out_path.stat().st_size > 0
+    try:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-ss",
+                f"{max(0.0, timestamp_sec):.2f}",
+                "-i",
+                str(video_path),
+                "-frames:v",
+                "1",
+                "-q:v",
+                "2",
+                str(out_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        return proc.returncode == 0 and out_path.exists() and out_path.stat().st_size > 0
+    except (OSError, FileNotFoundError, subprocess.SubprocessError) as exc:
+        logger.warning("Frame extraction failed for %s at %.2fs: %s", video_path, timestamp_sec, exc)
+        return False
 
 
 # ---------------------------------------------------------------------------

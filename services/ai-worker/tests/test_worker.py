@@ -390,3 +390,56 @@ def test_classify_clip_candidates_returns_categorical_tags(monkeypatch):
     assert len(out) == 1
     assert out[0]["reasonTag"] == "SPONSOR_VISIBLE"
     assert "score" not in out[0]
+
+
+def test_audit_missing_ffmpeg_no_500(monkeypatch):
+    client = TestClient(app)
+    sub = _make_submission()
+    rules = _make_rules()
+
+    with patch("pipelines.audit.subprocess.run", side_effect=FileNotFoundError("ffmpeg")):
+        # MOCK_AI=true succeeds cleanly without crashing even if FFmpeg is missing
+        monkeypatch.setenv("MOCK_AI", "true")
+        r_mock = client.post(
+            "/audit",
+            json={
+                "submission": sub.model_dump(mode="json"),
+                "rules": rules.model_dump(mode="json"),
+                "videoPath": "uploads/demo/festival-fixture.mp4",
+            },
+        )
+        assert r_mock.status_code == 200, r_mock.text
+        sc_mock = AuditScorecard.model_validate(r_mock.json())
+        assert sc_mock.status == "VERIFIED"
+
+        # MOCK_AI=false degrades gracefully to ERROR / NEEDS_REVIEW instead of HTTP 500
+        monkeypatch.setenv("MOCK_AI", "false")
+        monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+        monkeypatch.setenv("DEEPGRAM_API_KEY", "test-key")
+        fake_text = gemini_adapter.TextAuditResult(
+            sentiment="POSITIVE",
+            sentiment_evidence="OK",
+            unsafe_text=False,
+            unsafe_reason="",
+            competitor_mentions=[],
+            spoken_disclosure_detected=False,
+            disclosure_evidence="",
+            cost_usd=0.0,
+            input_tokens=10,
+            output_tokens=10,
+        )
+        with patch("adapters.gemini_adapter.audit_text_sentiment_and_safety", new=AsyncMock(return_value=fake_text)):
+            r_live = client.post(
+                "/audit",
+                json={
+                    "submission": sub.model_dump(mode="json"),
+                    "rules": rules.model_dump(mode="json"),
+                    "videoPath": "uploads/demo/festival-fixture.mp4",
+                },
+            )
+        assert r_live.status_code == 200, r_live.text
+        sc_live = AuditScorecard.model_validate(r_live.json())
+        assert sc_live.status == "NEEDS_REVIEW"
+        by_key = {r.ruleKey: r for r in sc_live.ruleChecks}
+        assert by_key["duration"].result == "ERROR"
+        assert by_key["logo_visibility"].result == "ERROR"
