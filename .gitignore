@@ -20,3 +20,6 @@ build/
 tmp/
 uploads/
 .DS_Store
+
+# Vercel CLI link (ids only)
+.vercel

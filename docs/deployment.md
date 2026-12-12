@@ -41,6 +41,12 @@ Volume: mount path `/data`. Domain: Settings → Networking → Generate Domain.
 
 Vercel project: Root Directory `apps/web`, keep "include files outside the root directory" on (the app imports `../../contracts`). Variables: `NEXT_PUBLIC_API_URL=https://<service>.up.railway.app`, `NEXT_PUBLIC_USE_MOCK=false` (the app uses fixtures unless this is exactly `false`). `NEXT_PUBLIC_*` values are baked in at build time: redeploy after changing them.
 
+## Live (test deployment)
+
+> [2026-12-12 16:13] [@david] Backend deployed on Railway (Trial plan, no card: it stops when the $5 trial credit runs out, nothing is charged): `https://backend-production-a404a971.up.railway.app` (`/health`, `/docs`). Project `hypeup-fork`, service `backend`, volume at `/data`, `MOCK_AI=true`. Checked end to end: demo login, seeded event, a video checked by the worker in mock mode and paid, FFmpeg duration, demo media. Web on Vercel: not yet; the available Vercel token may not create projects.
+
+**Railway gotchas found:** `railway.json` was ignored by `railway up` (Railway fell back to its automatic builder and failed), so the service has `RAILWAY_DOCKERFILE_PATH=deploy/backend.Dockerfile` and the health check set directly. The Railway CLI rejects workspace tokens for most commands; the project was created through Railway's GraphQL API and code is uploaded with a project token (`RAILWAY_TOKEN=<project token> railway up --service <id> --ci`).
+
 ## Steps
 
 1. **Local image check (optional):** start Docker Desktop, then from the fork's root: `docker build -f deploy/backend.Dockerfile -t hypeup-backend .` and `docker run --rm -p 8000:8000 -e PORT=8000 -v hypeup-data:/data hypeup-backend`; open `http://localhost:8000/docs`.
