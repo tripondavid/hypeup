@@ -6,7 +6,7 @@
  */
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { SignedIn, SignedOut, SignInButton, SignOutButton, SignUpButton, useAuth, useUser } from "@clerk/nextjs";
+import { Show, SignInButton, SignOutButton, SignUpButton, useAuth, useUser } from "@clerk/nextjs";
 import type { AccountRole, User } from "@contracts/types";
 import { api, clearSession, setTokenProvider, writeSession } from "@/lib/api";
 import { ApiError, errorText } from "@/lib/errors";
@@ -25,18 +25,19 @@ export function ClerkBridge() {
 
 /** Create account / Sign in buttons under a role card, for people who aren't signed in. */
 export function ClerkRoleActions({ role }: { role: AccountRole }) {
-  return <SignedOut>
+  // Clerk Core 3: <Show when=...> replaces the removed <SignedIn> / <SignedOut>.
+  return <Show when="signed-out">
     <div className="role-accounts">
       <SignUpButton mode="modal"><button type="button" className="button primary" onClick={() => localStorage.setItem(INTENT, role)}>
         Create {role === "BRAND" ? "a brand" : "an influencer"} account</button></SignUpButton>
       <SignInButton mode="modal"><button type="button" className="button" onClick={() => localStorage.removeItem(INTENT)}>Sign in</button></SignInButton>
     </div>
-  </SignedOut>;
+  </Show>;
 }
 
 /** After Clerk sign-in: open the right workspace, or finish sign-up by choosing a role. */
 export function ClerkGate() {
-  return <SignedIn><Gate /></SignedIn>;
+  return <Show when="signed-in"><Gate /></Show>;
 }
 
 function Gate() {
