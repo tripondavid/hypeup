@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { TiktokLogo, YoutubeLogo } from "@phosphor-icons/react";
-import { api, type PublishResult } from "@/lib/api";
+import { api, type PublishResult, type PublishStatus } from "@/lib/api";
+import { errorText } from "@/lib/errors";
 import { useAction, useLoad } from "@/lib/hooks";
 
 /**
@@ -19,9 +20,30 @@ export function SharePanel({ submissionId, clipId, caption, compact = false }: {
   }, "share-linked");
   const { busy, message, run } = useAction();
   const [done, setDone] = useState<PublishResult>();
+  const [status, setStatus] = useState<PublishStatus>();
   const send = (platform: "TIKTOK" | "YOUTUBE") => run(async () => {
+    setStatus(undefined);
     setDone(await api.publish({ platform, submissionId, clipId, caption }));
   });
+  // After sending, ask the platform every 4 s (for up to 2 minutes) until it is ready or failed.
+  useEffect(() => {
+    if (!done) return;
+    let stopped = false, tries = 0;
+    const check = async () => {
+      if (stopped) return;
+      try {
+        const now = await api.publishStatus(done.platform, done.externalId);
+        if (stopped) return;
+        setStatus(now);
+        if (now.state !== "PROCESSING") return;
+      } catch (error) {
+        if (!stopped) setStatus({ platform: done.platform, state: "PROCESSING", detail: "", message: errorText(error) });
+      }
+      if (++tries < 30) setTimeout(check, 4000);
+    };
+    const first = setTimeout(check, 2000);
+    return () => { stopped = true; clearTimeout(first); };
+  }, [done]);
   if (!linked) return null;
   const none = !linked.tiktok && !linked.youtube;
   return <section className={compact ? "stack tight" : "panel stack"}>
@@ -35,6 +57,8 @@ export function SharePanel({ submissionId, clipId, caption, compact = false }: {
       </div>}
     {busy && <p className="muted" role="status">Sending the video…</p>}
     {done && <p className="notice" role="status">{done.note}{done.url && <> <a href={done.url} target="_blank" rel="noreferrer">Open YouTube Studio</a></>}</p>}
+    {status && <p className={status.state === "FAILED" ? "error" : status.state === "READY" ? "notice" : "muted"} role="status"
+      title={status.detail}>{status.state === "PROCESSING" && <span className="spinner" aria-hidden />}{status.message}</p>}
     {message && <p className="error" role="alert">{message}</p>}
     {!compact && !none && <p className="muted">Nothing goes public from HypeUp: you review and post it yourself on TikTok or YouTube.</p>}
   </section>;

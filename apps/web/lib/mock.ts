@@ -3,7 +3,7 @@ import {
   type BrandAnalytics, type EventResults, type Influencer, type InfluencerAnalytics, type LedgerEntry, type RejectionReason,
   type Submission, type SuggestedInfluencer, type Tag, type TimelinePoint, type User,
 } from "@contracts/types";
-import type { AnalyticsFilter, Api, NewCampaign, NewOffer, NewSubmission, PublishResult, TikTokConnection, YouTubeConnection } from "./api";
+import type { AnalyticsFilter, Api, NewCampaign, NewOffer, NewSubmission, PublishResult, PublishStatus, TikTokConnection, YouTubeConnection } from "./api";
 import { ApiError } from "./errors";
 import { cents, percent, RULE_NAMES } from "./format";
 import { clearMedia, saveMedia, videoLength } from "./media";
@@ -449,6 +449,9 @@ export class MockApi implements Api {
     return this.query(() => { throw new ApiError(503, "OAUTH_NOT_CONFIGURED", "Connecting YouTube needs the live server. It isn’t available in offline mode."); });
   }
   youtubeDisconnect() { return this.query((): YouTubeConnection => ({ connected: false })); }
+  publishStatus(): Promise<PublishStatus> {
+    return this.query(() => { throw new ApiError(503, "OAUTH_NOT_CONFIGURED", "Checking TikTok or YouTube needs the live server."); });
+  }
   publish(): Promise<PublishResult> {
     return this.query(() => { throw new ApiError(503, "OAUTH_NOT_CONFIGURED", "Posting to TikTok or YouTube needs the live server."); });
   }

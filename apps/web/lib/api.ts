@@ -33,6 +33,8 @@ export type PublishResult = {
   platform: "TIKTOK" | "YOUTUBE"; status: "IN_TIKTOK_INBOX" | "PRIVATE_ON_YOUTUBE"; externalId: string; url?: string; note: string;
 };
 
+export type PublishStatus = { platform: "TIKTOK" | "YOUTUBE"; state: "PROCESSING" | "READY" | "FAILED"; detail: string; message: string };
+
 /** Every screen talks to this. Routes: contracts/api.md. */
 export interface Api {
   login(userId: string): Promise<{ token: string; user: User }>;
@@ -76,6 +78,8 @@ export interface Api {
   youtubeDisconnect(): Promise<YouTubeConnection>;
   /** Influencer: send one of their videos, or an event clip, to their TikTok drafts or YouTube (private). */
   publish(input: { platform: "TIKTOK" | "YOUTUBE"; submissionId?: string; clipId?: string; caption?: string }): Promise<PublishResult>;
+  /** What TikTok or YouTube did with an upload: still processing, ready, or failed with the reason. */
+  publishStatus(platform: "TIKTOK" | "YOUTUBE", externalId: string): Promise<PublishStatus>;
   /** Clerk sign-up, once: brand or influencer. */
   onboard(input: { role: "BRAND" | "INFLUENCER"; displayName: string; email?: string }): Promise<{ user: User; influencer?: Influencer }>;
   deleteClip(id: string): Promise<void>;
@@ -179,6 +183,7 @@ const httpApi: Api = {
   youtubeStart: () => call("GET", "/oauth/youtube/start"),
   youtubeDisconnect: () => call("DELETE", "/oauth/youtube"),
   publish: input => call("POST", "/publish", input),
+  publishStatus: (platform, externalId) => call("GET", `/publish/${platform}/${encodeURIComponent(externalId)}/status`),
   onboard: input => call("POST", "/auth/onboard", input),
   deleteClip: key => call("DELETE", `/clips/${id(key)}`),
 };

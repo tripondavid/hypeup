@@ -98,3 +98,21 @@ def test_only_own_videos_and_clean_errors(setup):
     fake.fail = True
     r = client.post("/publish", json={"platform": "YOUTUBE", "submissionId": video}, headers=auth(client, "usr_inf_andrei"))
     assert r.status_code == 502 and r.json()["error"]["code"] == "PUBLISH_FAILED"
+
+
+def test_status_reports_what_the_platform_did(setup, monkeypatch):
+    client, app, fake, tt, video = setup
+    me = auth(client, "usr_inf_andrei")
+    connect_tiktok(client)
+    answers = iter([{"status": "PROCESSING_UPLOAD"}, {"status": "SEND_TO_USER_INBOX"}, {"status": "FAILED", "fail_reason": "frame_rate_check_failed"}])
+    real_post = fake.post
+
+    def post(url, **kw):
+        if url == tiktok.PUBLISH_STATUS_URL:
+            return httpx.Response(200, json={"data": next(answers), "error": {"code": "ok"}}, request=httpx.Request("POST", url))
+        return real_post(url, **kw)
+    monkeypatch.setattr(httpx, "post", post)
+    states = [client.get("/publish/TIKTOK/v_inbox_file~v2.123/status", headers=me).json() for _ in range(3)]
+    assert [s["state"] for s in states] == ["PROCESSING", "READY", "FAILED"]
+    assert "Inbox" in states[1]["message"] and "frame rate" in states[2]["message"]
+    assert client.get("/publish/TIKTOK/x/status", headers=auth(client, "usr_brand_volt")).status_code == 403

@@ -124,3 +124,19 @@ def upload_private(access_token: str, path, title: str, description: str) -> str
     if not answer.get("id"):
         raise YouTubeError("YouTube did not return a video id")
     return answer["id"]
+
+
+VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos"
+
+
+def video_status(access_token: str, video_id: str) -> dict | None:
+    """uploadStatus (uploaded, processed, failed, rejected, deleted), privacyStatus and the reason if it failed."""
+    body = _json(httpx.get(VIDEOS_URL, params={"part": "status,processingDetails", "id": video_id},
+                           headers={"Authorization": f"Bearer {access_token}"}, timeout=TIMEOUT))
+    items = body.get("items") or []
+    if not items:
+        return None
+    status, processing = items[0].get("status", {}), items[0].get("processingDetails", {})
+    return {"uploadStatus": status.get("uploadStatus"), "privacyStatus": status.get("privacyStatus"),
+            "reason": status.get("failureReason") or status.get("rejectionReason"),
+            "processing": processing.get("processingStatus")}

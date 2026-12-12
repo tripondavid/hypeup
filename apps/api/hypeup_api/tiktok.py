@@ -144,3 +144,10 @@ def upload_to_inbox(access_token: str, path) -> str:
     if put.is_error:
         raise TikTokError(f"TikTok upload failed with HTTP {put.status_code}")
     return init["publish_id"]
+
+
+def publish_status(access_token: str, publish_id: str) -> dict:
+    """TikTok's processing state for an upload: status (e.g. PROCESSING_UPLOAD, SEND_TO_USER_INBOX, FAILED) and fail_reason."""
+    return _json(httpx.post(PUBLISH_STATUS_URL, json={"publish_id": publish_id},
+                            headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json; charset=UTF-8"},
+                            timeout=TIMEOUT)).get("data", {})

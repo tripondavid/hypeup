@@ -110,3 +110,65 @@ def publish(body: PublishRequest, request: Request, user: User = Depends(influen
                          url=f"https://studio.youtube.com/video/{video_id}/edit",
                          note="Uploaded to your channel as private. Review it in YouTube Studio and publish it there. "
                               "HypeUp's Google project is in testing, and YouTube keeps uploads from unverified apps private.")
+
+
+class PublishStatus(BaseModel):
+    platform: Literal["TIKTOK", "YOUTUBE"]
+    state: Literal["PROCESSING", "READY", "FAILED"]  # READY: in the TikTok inbox, or processed on YouTube
+    detail: str  # the platform's own status word, for support
+    message: str  # what the creator should know
+
+
+TIKTOK_REASONS = {
+    "duration_check_failed": "TikTok needs a video between 3 seconds and 10 minutes.",
+    "frame_rate_check_failed": "TikTok needs a frame rate between 23 and 60 fps.",
+    "picture_size_check_failed": "TikTok needs a picture at least 360 pixels on each side.",
+    "file_format_check_failed": "TikTok couldn't read the file. Try an MP4 made by a phone camera.",
+    "spam_risk_too_many_pending_share": "Too many videos are waiting in your TikTok inbox. Post or delete some first.",
+}
+
+
+@router.get("/publish/{platform}/{external_id}/status", response_model=PublishStatus)
+def publish_status(platform: Literal["TIKTOK", "YOUTUBE"], external_id: str, request: Request,
+                   user: User = Depends(influencer_user), store: Store = Depends(get_store)) -> PublishStatus:
+    """Asks TikTok or YouTube what happened to an upload this creator sent (their own token, so only their uploads)."""
+    settings: Settings = request.app.state.settings
+    profiles = store.influencers_of_user(user.id)
+    if not profiles:
+        raise ApiError(400, "BAD_REQUEST", "Your account has no influencer profile")
+    profile = profiles[0]
+    try:
+        if platform == "TIKTOK":
+            token = oauth.access_token(store, settings, profile.id)
+            if token is None:
+                raise ApiError(400, "NOT_CONNECTED", "Connect TikTok first")
+            data = tiktok.publish_status(token, external_id)
+            word = str(data.get("status") or "UNKNOWN")
+            if word == "FAILED":
+                reason = str(data.get("fail_reason") or "")
+                return PublishStatus(platform=platform, state="FAILED", detail=f"{word}: {reason}",
+                                     message=TIKTOK_REASONS.get(reason, f"TikTok couldn't process the video ({reason or 'no reason given'})."))
+            if word in ("SEND_TO_USER_INBOX", "PUBLISH_COMPLETE"):
+                return PublishStatus(platform=platform, state="READY", detail=word,
+                                     message="Ready: open the TikTok app, tap Inbox, and open the notification to edit and post it.")
+            return PublishStatus(platform=platform, state="PROCESSING", detail=word, message="TikTok is still processing the video…")
+        granted = youtube_oauth.access_token(store, settings, profile.id)
+        if granted is None:
+            raise ApiError(400, "NOT_CONNECTED", "Connect YouTube first")
+        info = youtube.video_status(granted[0], external_id)
+    except ApiError:
+        raise
+    except Exception as failure:
+        log.warning("%s status check failed for %s: %s", platform, profile.id, failure)
+        raise ApiError(502, "STATUS_UNAVAILABLE", "Couldn't reach the platform to check. Try again in a moment.")
+    if info is None:
+        return PublishStatus(platform=platform, state="FAILED", detail="NOT_FOUND",
+                             message="YouTube doesn't show this video on your channel. It may have been removed.")
+    word = f"{info['uploadStatus']}/{info['privacyStatus']}/{info.get('processing') or '-'}"
+    if info["uploadStatus"] in ("failed", "rejected", "deleted"):
+        return PublishStatus(platform=platform, state="FAILED", detail=word,
+                             message=f"YouTube {info['uploadStatus']} the video" + (f" ({info['reason']})." if info.get("reason") else "."))
+    if info["uploadStatus"] == "processed":
+        return PublishStatus(platform=platform, state="READY", detail=word,
+                             message="Ready on your channel as private: YouTube Studio → Content → Shorts (or Videos).")
+    return PublishStatus(platform=platform, state="PROCESSING", detail=word, message="YouTube is still processing the video…")
