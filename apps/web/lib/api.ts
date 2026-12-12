@@ -15,6 +15,11 @@ export type TikTokConnection = {
   videoCount?: number; isVerified?: boolean; connectedAt?: string;
 };
 
+export type YouTubeConnection = {
+  connected: boolean; channelId?: string; title?: string; handle?: string; avatarUrl?: string; subscribers?: number;
+  views?: number; videoCount?: number; connectedAt?: string;
+};
+
 /** Every screen talks to this. Routes: contracts/api.md. */
 export interface Api {
   login(userId: string): Promise<{ token: string; user: User }>;
@@ -49,6 +54,9 @@ export interface Api {
   /** Where to send the browser to approve on TikTok. */
   tiktokStart(): Promise<{ authorizeUrl: string }>;
   tiktokDisconnect(): Promise<TikTokConnection>;
+  youtubeStatus(): Promise<YouTubeConnection>;
+  youtubeStart(): Promise<{ authorizeUrl: string }>;
+  youtubeDisconnect(): Promise<YouTubeConnection>;
   /** Clerk sign-up, once: brand or influencer. */
   onboard(input: { role: "BRAND" | "INFLUENCER"; displayName: string; email?: string }): Promise<{ user: User; influencer?: Influencer }>;
 }
@@ -140,6 +148,9 @@ const httpApi: Api = {
   tiktokStatus: () => call("GET", "/oauth/tiktok/status"),
   tiktokStart: () => call("GET", "/oauth/tiktok/start"),
   tiktokDisconnect: () => call("DELETE", "/oauth/tiktok"),
+  youtubeStatus: () => call("GET", "/oauth/youtube/status"),
+  youtubeStart: () => call("GET", "/oauth/youtube/start"),
+  youtubeDisconnect: () => call("DELETE", "/oauth/youtube"),
   onboard: input => call("POST", "/auth/onboard", input),
 };
 

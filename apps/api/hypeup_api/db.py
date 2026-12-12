@@ -128,6 +128,22 @@ CREATE TABLE IF NOT EXISTS social_accounts (
   connected_at TEXT NOT NULL,
   UNIQUE (platform, open_id)
 );
+-- Connected YouTube channels (Google OAuth, read-only). Own table, so TikTok's stays as it is. Tokens never leave the api.
+CREATE TABLE IF NOT EXISTS youtube_accounts (
+  influencer_id TEXT PRIMARY KEY REFERENCES influencers(id),
+  channel_id TEXT NOT NULL UNIQUE,
+  title TEXT,
+  handle TEXT,
+  avatar_url TEXT,
+  subscribers INTEGER,
+  views INTEGER,
+  video_count INTEGER,
+  scope TEXT NOT NULL,
+  access_token TEXT NOT NULL,
+  access_expires_at TEXT NOT NULL,
+  refresh_token TEXT,
+  connected_at TEXT NOT NULL
+);
 -- One-time OAuth "state" values (CSRF protection), valid for 10 minutes.
 CREATE TABLE IF NOT EXISTS oauth_states (
   state TEXT PRIMARY KEY,

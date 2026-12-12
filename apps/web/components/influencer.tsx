@@ -56,6 +56,48 @@ function TikTokPanel() {
   </section>;
 }
 
+const YOUTUBE_RESULT: Record<string, string> = {
+  expired: "That YouTube link expired. Press Connect YouTube again.",
+  access_denied: "You cancelled on Google. Nothing was connected.",
+  already_connected: "That YouTube channel is already connected to another HypeUp profile.",
+  no_channel: "That Google account has no YouTube channel. Pick the account that owns your channel.",
+  youtube: "Google didn’t accept the connection. Try again in a moment.",
+  no_code: "Google didn’t send a confirmation. Try again.",
+};
+
+/** Connect YouTube (fork): read-only. Proves the channel is yours and shows brands its real subscribers and views. */
+function YouTubePanel() {
+  const { data: connection, reload } = useLoad(() => api.youtubeStatus(), "youtube");
+  const { busy, message, run } = useAction();
+  const [result, setResult] = useState<{ ok: boolean; text: string }>();
+  useEffect(() => {  // Google sends people back to /influencer?youtube=connected|error&reason=...
+    const params = new URLSearchParams(window.location.search);
+    const outcome = params.get("youtube");
+    if (!outcome) return;
+    setResult(outcome === "connected" ? { ok: true, text: "Your YouTube channel is connected." }
+      : { ok: false, text: YOUTUBE_RESULT[params.get("reason") ?? ""] ?? "Connecting YouTube didn’t work. Try again." });
+    window.history.replaceState(null, "", window.location.pathname);
+  }, []);
+  const connect = () => run(async () => { window.location.assign((await api.youtubeStart()).authorizeUrl); });
+  const disconnect = () => run(async () => { await api.youtubeDisconnect(); setResult(undefined); await reload(); });
+  const facts = connection?.connected ? [
+    connection.handle ?? connection.title,
+    connection.subscribers != null ? `${connection.subscribers.toLocaleString()} subscribers` : undefined,
+    connection.views != null ? `${connection.views.toLocaleString()} views` : undefined,
+  ].filter(Boolean).join(" · ") : "";
+  return <section className="panel stack">
+    <div className="between">
+      <div><h2>YouTube channel</h2><p className="muted">{connection?.connected
+        ? facts : "Connect it (read-only) so brands see your channel’s real subscribers and views."}</p></div>
+      {connection?.connected
+        ? <div className="row"><Badge tone="good">Connected</Badge><button className="button" disabled={busy} onClick={disconnect}>Disconnect</button></div>
+        : <button className="button primary" disabled={busy || !connection} onClick={connect}>{busy ? "Opening Google…" : "Connect YouTube"}</button>}
+    </div>
+    {result && <p className={result.ok ? "notice" : "error"} role="status">{result.text}</p>}
+    {message && <p className="error" role="alert">{message}</p>}
+  </section>;
+}
+
 /** The influencer's profile as HypeUp sees it. Tags are read-only: HypeUp sets them from the profile. */
 function ProfileTags({ influencer }: { influencer: Influencer }) {
   return <section className="panel stack tight" aria-label="Your profile">
@@ -76,6 +118,7 @@ export function InfluencerEvents() {
     </div>
     {influencer && <ProfileTags influencer={influencer} />}
     {influencer?.platform === "TIKTOK" && <TikTokPanel />}
+    {influencer && <YouTubePanel />}
     {!events ? <Waiting error={error} retry={reload} /> : events.length ? <EventList events={events} interests={influencer?.tags ?? []} /> : <div className="panel empty"><p>No open events right now.</p></div>}
   </>;
 }

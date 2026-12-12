@@ -52,6 +52,10 @@ class Settings:
     tiktok_redirect_uri: str = field(default_factory=lambda: env("TIKTOK_REDIRECT_URI", ""))
     tiktok_scopes: str = field(default_factory=lambda: env(
         "TIKTOK_SCOPES", "user.info.basic,user.info.profile,user.info.stats,video.list"))
+    # YouTube (Google OAuth, read-only). Redirect: https://<api-domain>/oauth/youtube/callback, registered in Google Cloud.
+    google_client_id: str = field(default_factory=lambda: env("GOOGLE_CLIENT_ID", ""))
+    google_client_secret: str = field(default_factory=lambda: env("GOOGLE_CLIENT_SECRET", ""))
+    youtube_redirect_uri: str = field(default_factory=lambda: env("YOUTUBE_REDIRECT_URI", ""))
     # Where the browser goes after connecting an account (the web app).
     web_app_url: str = field(default_factory=lambda: env("WEB_APP_URL", "http://localhost:3000"))
     # Clerk sign-in (fork). The publishable key is public; it tells us which Clerk instance issues the tokens.

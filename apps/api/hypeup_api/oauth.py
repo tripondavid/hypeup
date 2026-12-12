@@ -117,7 +117,8 @@ def callback(request: Request, state: str = "", code: str = "", error: str = "",
     settings: Settings = request.app.state.settings
     with store.conn() as c, db.transaction(c):
         row = c.execute("SELECT * FROM oauth_states WHERE state = ?", (state,)).fetchone()
-        valid = row is not None and not row["used"] and clock.parse(row["created_at"]) + STATE_TTL > clock.now()
+        valid = (row is not None and not state.startswith("yt_") and not row["used"]
+                 and clock.parse(row["created_at"]) + STATE_TTL > clock.now())
         if row is not None:
             c.execute("UPDATE oauth_states SET used = 1 WHERE state = ?", (state,))
     if not valid:

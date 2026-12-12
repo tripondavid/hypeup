@@ -2,7 +2,7 @@ import {
   RULE_KEYS, type AuditScorecard, type Campaign, type EventClip, type RuleCheckResult, type RuleKey, type RuleResult,
   type Influencer, type Submission, type SuggestedInfluencer, type Tag, type User,
 } from "@contracts/types";
-import type { Api, NewCampaign, NewOffer, NewSubmission, TikTokConnection } from "./api";
+import type { Api, NewCampaign, NewOffer, NewSubmission, TikTokConnection, YouTubeConnection } from "./api";
 import { ApiError } from "./errors";
 import { cents, percent, RULE_NAMES } from "./format";
 import { clearMedia, saveMedia, videoLength } from "./media";
@@ -372,6 +372,11 @@ export class MockApi implements Api {
     return this.query(() => { throw new ApiError(503, "OAUTH_NOT_CONFIGURED", "Connecting TikTok needs the live server. It isn’t available in offline mode."); });
   }
   tiktokDisconnect() { return this.query((): TikTokConnection => ({ connected: false })); }
+  youtubeStatus() { return this.query((): YouTubeConnection => ({ connected: false })); }
+  youtubeStart(): Promise<{ authorizeUrl: string }> {
+    return this.query(() => { throw new ApiError(503, "OAUTH_NOT_CONFIGURED", "Connecting YouTube needs the live server. It isn’t available in offline mode."); });
+  }
+  youtubeDisconnect() { return this.query((): YouTubeConnection => ({ connected: false })); }
   onboard(): Promise<{ user: User; influencer?: Influencer }> {
     return Promise.reject(new ApiError(503, "CLERK_NOT_AVAILABLE", "Creating an account needs the live server."));
   }
