@@ -15,6 +15,7 @@ import { TopUpDialog } from "./top-up";
 import { ClipsTab } from "./clips";
 import { RecheckViews } from "./scorecard";
 import { Avatar, Back, Badge, Dialog, EventLogo, Ledger, Video, Waiting } from "./ui";
+import { VerifiedMark, VerifiedStats } from "./verified";
 
 const TABS = [["videos", "Videos"], ["influencers", "Influencers"], ["clips", "Clips"], ["brief", "Brief"]] as const;
 const freeBudget = (event: Campaign) => cents(event.escrowRemainingEur - event.committedEur);
@@ -122,15 +123,6 @@ function Influencers({ event, onChange }: { event: Campaign; onChange: () => voi
   </section>;
 }
 
-/** Accounts the creator connected with TikTok or YouTube sign-in: handle and audience come from the platform. */
-function Verified({ accounts }: { accounts?: VerifiedAccount[] }) {
-  if (!accounts?.length) return null;
-  return <span className="row">{accounts.map(account => <Badge key={account.platform} tone="good">
-    ✓ Verified {account.platform === "TIKTOK" ? "TikTok" : "YouTube"} {account.handle}
-    {account.audience != null && ` · ${count(account.audience)} ${account.platform === "TIKTOK" ? "followers" : "subscribers"}`}
-  </Badge>)}</span>;
-}
-
 function Person({ row: { influencer, reasons, score, verified }, event, offer, onOffer, onChange }: {
   row: SuggestedInfluencer; event: Campaign; offer?: BlindOffer; onOffer: () => void; onChange: () => void;
 }) {
@@ -139,12 +131,14 @@ function Person({ row: { influencer, reasons, score, verified }, event, offer, o
   return <li>
     <Avatar influencer={influencer} />
     <div className="main">
-      <button className="text-button" onClick={() => setProfile(true)}>{influencer.handle} · View profile</button> <span className="muted">{PLATFORM[influencer.platform]} · {count(influencer.followers)} followers · {count(influencer.avgViews)} views on average</span>
-      {verified?.length ? <div style={{ marginTop: 6 }}><Verified accounts={verified} /></div> : null}
-      <div className="chips" style={{ marginTop: 6 }}>{reasons.map(reason => <span className="chip" key={reason}>{reason}</span>)}</div>
+      <button className="text-button" onClick={() => setProfile(true)}>{influencer.handle}</button><VerifiedMark accounts={verified} />
+      {" "}<span className="muted">{[PLATFORM[influencer.platform], `${count(influencer.followers)} followers`,
+        influencer.avgViews ? `${count(influencer.avgViews)} avg. views` : ""].filter(Boolean).join(" · ")}</span>
+      {verified?.length ? <div style={{ marginTop: 4 }}><VerifiedStats accounts={verified} /></div> : null}
+      {score > 0 && <div className="chips" style={{ marginTop: 6 }}>{reasons.map(reason => <span className="chip" key={reason}>{reason}</span>)}</div>}
     </div>
     <span className="row">
-      <span className="muted">{Math.round(score * 100)}% match</span>
+      {score > 0 ? <span className="muted">{Math.round(score * 100)}% match</span> : <span className="new-creator">New creator</span>}
       {offer && <Badge tone={OFFER[offer.status][0]}>{OFFER[offer.status][1]} · {eur(offer.offeredPayoutEur)}</Badge>}
       {offer?.status === "PENDING" && <button className="button" disabled={busy} onClick={() => run(async () => { await api.withdrawOffer(offer.id); onChange(); })}>{busy ? "Withdrawing…" : "Withdraw"}</button>}
       {(!offer || offer.status === "DECLINED" || offer.status === "WITHDRAWN") && event.status === "OPEN" && <button className="button" onClick={onOffer}>Send offer</button>}
@@ -167,7 +161,9 @@ function CreatorProfile({ person, verified, onClose }: { person: Influencer; ver
     <div className="row creator-profile"><Avatar influencer={person} />
       <div><strong>{PLATFORM[person.platform]} · {person.zone}</strong><p className="muted">{person.tags.join(" · ")}</p></div>
     </div>
-    {verified?.length ? <Verified accounts={verified} /> : <p className="muted">No connected TikTok or YouTube account yet: these numbers are from the creator’s profile.</p>}
+    {verified?.length
+      ? <p className="row">Verified accounts <VerifiedMark accounts={verified} /> <VerifiedStats accounts={verified} /></p>
+      : <p className="muted">No verified TikTok or YouTube account yet. The numbers below are self-reported.</p>}
     <dl className="figures">
       <div className="figure"><strong>{count(person.followers)}</strong><span>followers</span></div>
       <div className="figure"><strong>{count(person.avgViews)}</strong><span>avg. views</span></div>

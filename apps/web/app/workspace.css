@@ -242,3 +242,10 @@
 .chart-tip p { margin: 0; display: flex; align-items: center; gap: 6px; }
 .chart-tip span { width: 12px; height: 2px; border-radius: 1px; }
 @media (max-width: 900px) { .chart-row { grid-template-columns: 1fr; } }
+
+/* Verified creators (fork, components/verified.tsx): a small check after the handle and one quiet stats line. */
+.verified-mark { display: inline-flex; vertical-align: -2px; margin-left: 4px; color: var(--accent); }
+.verified-stats { display: inline-flex; flex-wrap: wrap; gap: 4px 14px; color: var(--muted); font-size: 13px; }
+.verified-stats > span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.verified-stats svg { color: var(--text); }
+.new-creator { padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 12px; font-weight: 600; }

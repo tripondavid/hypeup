@@ -4,7 +4,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CheckCircle, Circle } from "@phosphor-icons/react";
-import type { BlindOffer, Campaign, Influencer, Submission } from "@contracts/types";
+import type { BlindOffer, Campaign, Influencer, Submission, VerifiedAccount } from "@contracts/types";
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/errors";
 import { day, eur, moment, PLATFORM, submissionState } from "@/lib/format";
@@ -18,6 +18,7 @@ import { EventList } from "./event-list";
 import { ClipCard } from "./clips";
 import { useAccount } from "./shell";
 import { Back, Badge, EventLogo, Ledger, VideoPicker, Waiting } from "./ui";
+import { VerifiedMark, VerifiedStats } from "./verified";
 
 const TIKTOK_RESULT: Record<string, string> = {
   expired: "That TikTok link expired. Press Connect TikTok again.",
@@ -109,26 +110,27 @@ function ProfileTags({ influencer }: { influencer: Influencer }) {
       ? <div className="chips">{influencer.tags.map(tag => <span key={tag} className="chip on">{tag}</span>)}</div>
       : <p className="muted">No tags yet. Brands still find you through your verified accounts below.</p>}
     <p className="muted">HypeUp sets these from your profile, and brands find you by them. Events that share a tag are highlighted below.</p>
-    <BrandView />
+    <BrandView influencer={influencer} />
   </section>;
 }
 
-/** What brands see next to your name: one badge per connected account, with numbers from TikTok or YouTube. */
-function BrandView() {
+/** What brands see next to your name: the verified check and the numbers from TikTok or YouTube. */
+function BrandView({ influencer }: { influencer: Influencer }) {
   const { data } = useLoad(async () => {
     const [tiktok, youtube] = await Promise.allSettled([api.tiktokStatus(), api.youtubeStatus()]);
-    return { tiktok: tiktok.status === "fulfilled" ? tiktok.value : undefined, youtube: youtube.status === "fulfilled" ? youtube.value : undefined };
+    const accounts: VerifiedAccount[] = [];
+    if (tiktok.status === "fulfilled" && tiktok.value.connected && tiktok.value.username)
+      accounts.push({ platform: "TIKTOK", handle: `@${tiktok.value.username}`, audience: tiktok.value.followers });
+    if (youtube.status === "fulfilled" && youtube.value.connected && (youtube.value.handle || youtube.value.title))
+      accounts.push({ platform: "YOUTUBE", handle: (youtube.value.handle || youtube.value.title)!, audience: youtube.value.subscribers });
+    return accounts;
   }, "brand-view", 15000);
   if (!data) return null;
-  const badges = [
-    data.tiktok?.connected && data.tiktok.username ? `✓ Verified TikTok @${data.tiktok.username}${data.tiktok.followers != null ? ` · ${data.tiktok.followers.toLocaleString()} followers` : ""}` : "",
-    data.youtube?.connected ? `✓ Verified YouTube ${data.youtube.handle ?? data.youtube.title ?? ""}${data.youtube.subscribers != null ? ` · ${data.youtube.subscribers.toLocaleString()} subscribers` : ""}` : "",
-  ].filter(Boolean);
   return <div className="stack tight">
-    <strong>How brands see you</strong>
-    {badges.length
-      ? <div className="row">{badges.map(text => <Badge key={text} tone="good">{text}</Badge>)}</div>
-      : <p className="muted">Connect TikTok or YouTube below to get a Verified badge next to your name.</p>}
+    <span className="muted">How brands see you</span>
+    {data.length
+      ? <div><strong>{influencer.handle}</strong><VerifiedMark accounts={data} /> <VerifiedStats accounts={data} /></div>
+      : <p className="muted">Connect TikTok or YouTube below to be shown as verified.</p>}
   </div>;
 }
 
