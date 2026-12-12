@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from datetime import datetime
 from decimal import Decimal
 from typing import List, Optional
@@ -11,7 +12,7 @@ from pydantic import AnyHttpUrl, AwareDatetime, BaseModel, Field, ValidationErro
 
 from contracts.schemas import Campaign, CampaignRules, LedgerEntry, Submission, Tag, User
 
-from . import clock, db, payouts, limits, uploads
+from . import clock, db, limits, media, payouts, uploads
 from .auth import brand_user, current_user, get_store
 from .errors import ApiError, forbidden, not_found
 from .store import Store, new_id
@@ -157,3 +158,36 @@ def my_ledger(user: User = Depends(current_user), store: Store = Depends(get_sto
     if user.role != "INFLUENCER":
         raise forbidden("Only influencer accounts have a wallet")
     return store.influencer_releases([i.id for i in store.influencers_of_user(user.id)])
+
+
+def _remove_event_files(uploads_dir, items: list[str]) -> None:
+    """Best effort, after the database delete: the event's own files only. Shared demo media (/media/demo/...) stays."""
+    clips_dir = uploads_dir / "clips"
+    for item in items:
+        if item.startswith("clip:"):  # the worker's clean cut and edited versions of this clip
+            targets = list(clips_dir.glob(f"{item[5:]}*.mp4"))
+        elif item.startswith("footage:"):  # the worker's scratch folder for this recording
+            targets = [clips_dir / "_work" / item[8:]]
+        else:
+            path = media.url_to_path(uploads_dir, item)
+            targets = [path] if path and path.parent.name in ("logos", "footage", "clips") else []
+        for target in targets:
+            if target.is_dir():
+                shutil.rmtree(target, ignore_errors=True)
+            else:
+                target.unlink(missing_ok=True)
+
+
+@router.delete("/campaigns/{campaign_id}")
+def delete_event(campaign_id: str, request: Request, user: User = Depends(brand_user),
+                 store: Store = Depends(get_store)) -> dict:
+    """Deletes an event nobody has committed to yet: no videos sent, no offer accepted. Otherwise close it instead,
+    so payment and wallet records stay intact."""
+    owned_campaign(store, campaign_id, user)
+    outcome, files = store.delete_campaign(campaign_id)
+    if outcome == "HAS_ACTIVITY":
+        raise ApiError(409, "EVENT_HAS_ACTIVITY",
+                       "This event already has videos or an accepted offer, so its payment records must stay. "
+                       "Close the event instead.")
+    _remove_event_files(request.app.state.settings.uploads_dir, files)
+    return {"id": campaign_id, "deleted": True}

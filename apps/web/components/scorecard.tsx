@@ -1,5 +1,8 @@
 "use client";
 
+import Link from "next/link";
+import { approval } from "@/lib/payouts";
+import { TopUpDialog } from "./top-up";
 import { useState } from "react";
 import { CheckCircle, CircleDashed, CircleNotch, Clock, MinusCircle, Warning, XCircle } from "@phosphor-icons/react";
 import { RULE_KEYS, type AccountRole, type AuditedFrame, type AuditScorecard, type Submission } from "@contracts/types";
@@ -52,7 +55,10 @@ function Verdict({ submission, card, viewer, onChange }: { submission: Submissio
         <div><h2>{state.label}</h2><p className="muted">{state.hint}</p></div>
       </div>
       {viewer === "BRAND" && submission.status === "AWAITING_METRICS" && <RecheckViews id={submission.id} onDone={onChange} />}
+      {viewer === "BRAND" && submission.status === "NEEDS_REVIEW" && <Review submission={submission} onDone={onChange} />}
     </div>
+    {viewer === "INFLUENCER" && submission.status === "REJECTED" &&
+      <Link className="button primary" href={`/influencer/events/${submission.campaignId}?retry=${encodeURIComponent(submission.id)}`}>Fix and resubmit</Link>}
     {submission.payoutStatus === "PAID" && card && card.payoutGrossEur > 0 && <div className="payout">
       <div className="figure"><strong>{eur(card.payoutReleasedEur)}</strong><span>{viewer === "BRAND" ? "paid to the influencer" : "added to your wallet"}</span></div>
       <p className="muted">{eur(card.payoutGrossEur)} price − {eur(card.feeEur)} HypeUp fee</p>
@@ -64,6 +70,43 @@ export function RecheckViews({ id, onDone }: { id: string; onDone: () => void })
   const { busy, message, run } = useAction();
   return <div className="stack tight">
     <button className="button" disabled={busy} onClick={() => run(async () => { await api.recheckViews(id); onDone(); })}>{busy ? "Checking…" : "Re-check views"}</button>
+    {message && <p className="error" role="alert">{message}</p>}
+  </div>;
+}
+
+async function reviewBudget(video: Submission) {
+  const id = video.campaignId;
+  const [event, videos, offers] = await Promise.all([api.campaign(id), api.submissions(id), video.offerId ? api.offers(id) : []]);
+  return { event, ...approval(event, video, videos, offers.find(offer => offer.id === video.offerId)) };
+}
+
+function Review({ submission, onDone }: { submission: Submission; onDone: () => void }) {
+  const { busy, message, run } = useAction();
+  const [adding, setAdding] = useState(false);
+  const { data, error, reload } = useLoad(() => reviewBudget(submission), submission.id, 5000);
+  const decide = (approve: boolean) => run(async () => {
+    if (approve) {
+      const current = await reviewBudget(submission);
+      if (!current.price || current.price !== data?.price) {
+        await reload();
+        throw new Error("Budget changed. Check the latest amount before approving.");
+      }
+    }
+    await api.review(submission.id, approve);
+    await onDone();
+  });
+  return <div className="stack tight">
+    <p className="muted">{error || data?.reason || data?.note || "Checking available funds…"}</p>
+    {!!data?.topUp?.queued && <small>{data.topUp.queued} waiting for payment first. Suggested top-up includes them.</small>}
+    <div className="row">
+      {data?.topUp && <button className="button primary" disabled={busy} onClick={() => setAdding(true)}>Top up budget</button>}
+      <button className="button primary" disabled={busy || !!error || !data?.price} onClick={() => decide(true)}>
+        Approve{data?.price ? " · " + eur(data.price) : ""}
+      </button>
+      <button className="button" disabled={busy} onClick={() => decide(false)}>Reject</button>
+    </div>
+    {adding && data?.topUp && <TopUpDialog event={data.event} amount={data.topUp.amount} slots={data.topUp.slots}
+      onClose={() => setAdding(false)} onDone={reload} />}
     {message && <p className="error" role="alert">{message}</p>}
   </div>;
 }
@@ -87,7 +130,7 @@ function Evidence({ card }: { card: AuditScorecard }) {
   return <section className="panel stack">
     {card.auditedFrames.length > 0 && <>
       <h2>Frames checked</h2>
-      <div className="frames">{card.auditedFrames.map(frame => <Frame key={frame.timestampSec} frame={frame} />)}</div>
+      <div className="frames">{[...card.auditedFrames].sort((a, b) => +!a.detections.length - +!b.detections.length).map(frame => <Frame key={frame.timestampSec} frame={frame} />)}</div>
     </>}
     {metrics.views !== null && <dl className="figures">
       <div className="figure"><strong>{count(metrics.views)}</strong><span>views</span></div>

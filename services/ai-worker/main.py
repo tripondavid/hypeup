@@ -40,7 +40,7 @@ class ClipsRequest(BaseModel):
     footagePath: str
     mode: ClipMode = "HIGHLIGHTS"
     aspectRatio: AspectRatio = "9:16"
-    maxClips: int = Field(default=3, ge=1, le=5)
+    maxClips: int = Field(default=3, ge=1, le=6)
     sponsorLogoPath: Optional[str] = None
     brandName: Optional[str] = None
 

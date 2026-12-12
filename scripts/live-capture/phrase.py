@@ -90,8 +90,6 @@ def phrase_clips(api, event, video, phrase, folder, repeated=0.0):
         begin = cut(video, start, end, length, moment)
         footage = api.call("POST", f"/campaigns/{event}/footage", video=moment, timeout=120)
         for clip in api.call("POST", f"/footage/{footage['id']}/clips", {"mode": "HIGHLIGHTS", "maxClips": 1}, timeout=330):
-            if not clip["clipUrl"].startswith("/media/demo/"):
-                clip = api.call("PATCH", f"/clips/{clip['id']}", {"hookText": phrase.strip()[:60]}, timeout=120)
             made.append((clip, begin))
     return made
 

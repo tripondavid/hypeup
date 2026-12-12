@@ -73,6 +73,15 @@ class Status:
                     time.sleep(0.05)
 
 
+def shows_logo(clip):
+    """Sponsor mode fills up with ordinary moments when the logo isn't on screen. The worker centres only those."""
+    return clip["mode"] != "SPONSOR" or clip["reframe"] != "CENTER_CROP"
+
+
+def clock(seconds):
+    return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
+
+
 def stop_on_stdin(stop):
     """The web app writes a line to stop. If the web app goes away, the pipe closes and the recording stops too."""
     try:
@@ -95,9 +104,9 @@ def join(segments, target):
 class Uploader(threading.Thread):
     """Sends every finished stretch of the recording to the event, in order, while the capture goes on."""
 
-    def __init__(self, api, event, folder, window, status, phrase=None):
+    def __init__(self, api, event, folder, window, status, modes, phrase=None):
         super().__init__()
-        self.status, self.phrase = status, phrase
+        self.status, self.modes, self.phrase = status, modes, phrase
         self.api, self.event, self.folder, self.window = api, event, folder, window
         self.started, self.finished = time.monotonic(), threading.Event()
         self.clips, self.delays, self.offline, self.failures = 0, [], 0, 0
@@ -134,25 +143,29 @@ class Uploader(threading.Thread):
         length = sum(seconds for _, seconds in pending)
         repeated = sum(seconds for _, seconds in before)
         label = f"  window {number + 1} ({offset:.0f}-{offset + length:.0f}s)"
+        clips = []
+        self.status.set(processing=f"{clock(offset)}–{clock(offset + length)}")
         try:
-            video = join([path for path, _ in [*before, *pending]], self.folder / f"window-{number:03d}.mp4")
-            if self.phrase:
-                found = phrase_clips(self.api, self.event, video, self.phrase, self.folder, repeated)
-                clips = [{**clip, "startSec": begin - repeated + clip["startSec"]} for clip, begin in found]
-            else:
+            if self.modes:
+                video = join([path for path, _ in pending], self.folder / f"window-{number:03d}.mp4")
                 footage = self.api.call("POST", f"/campaigns/{self.event}/footage", video=video, timeout=120)
-                clips = self.api.call("POST", f"/footage/{footage['id']}/clips", {"mode": "HIGHLIGHTS"}, timeout=330)
+                for mode in self.modes:
+                    made = self.api.call("POST", f"/footage/{footage['id']}/clips", {"mode": mode}, timeout=330)
+                    clips += [clip for clip in made if shows_logo(clip)]
+            if self.phrase:
+                video = join([path for path, _ in [*before, *pending]], self.folder / f"speech-{number:03d}.mp4")
+                found = phrase_clips(self.api, self.event, video, self.phrase, self.folder, repeated)
+                clips += [{**clip, "startSec": begin - repeated + clip["startSec"]} for clip, begin in found]
         except (RuntimeError, OSError, subprocess.SubprocessError) as error:
             self.failures += 1
             self.status.set(failures=self.failures, problem=str(error)[:300])
             print(f"{label}: failed, {error}", flush=True)
-            return offset + length
         now = time.monotonic() - self.started
         # Ready-made rehearsal clips come back when the ai-worker is missing or can't cut yet. They are not from this live.
         real = [clip for clip in clips if not clip["clipUrl"].startswith("/media/demo/")]
         self.offline += len(clips) - len(real)
         self.clips += len(real)
-        self.status.set(clips=self.clips, samples=self.offline)
+        self.status.set(clips=self.clips, samples=self.offline, processing=None)
         self.delays += [now - (offset + clip["startSec"]) for clip in real]
         print(f"{label}: {len(real)} clips ready at {now:.0f}s" + (f", {len(clips) - len(real)} rehearsal clips" if len(real) < len(clips) else ""), flush=True)
         for clip in real:
@@ -188,7 +201,8 @@ def main():
     parser.add_argument("--api", default="http://localhost:8000")
     parser.add_argument("--minutes", type=float, default=3)
     parser.add_argument("--window", type=float, default=30, help="seconds of live per upload")
-    parser.add_argument("--phrase", help="only clip the moments where someone says this, in Romanian")
+    parser.add_argument("--modes", help="HIGHLIGHTS, SPONSOR (the event's logo is on screen) or both with a comma. Default: HIGHLIGHTS, or none with --phrase")
+    parser.add_argument("--phrase", help="clip the moments where someone says this, in Romanian")
     parser.add_argument("--status", type=Path, help="write progress to this file, and stop when a line arrives on stdin")
     args = parser.parse_args()
     if bool(args.link) == bool(args.rehearse):
@@ -201,6 +215,9 @@ def main():
     if not 0 < args.minutes <= 30 or not 10 <= args.window <= 120:
         parser.error("Capture up to 30 minutes, in windows of 10 to 120 seconds.")
 
+    args.modes = [mode for mode in (args.modes or ("" if args.phrase else "HIGHLIGHTS")).split(",") if mode]
+    if set(args.modes) - {"HIGHLIGHTS", "SPONSOR"}:
+        parser.error("--modes takes HIGHLIGHTS, SPONSOR or HIGHLIGHTS,SPONSOR.")
     if args.phrase and len("".join(plain(args.phrase))) < 3:
         parser.error("Use a longer phrase.")
 
@@ -232,7 +249,7 @@ def run(args, match, status, stop):
     folder.mkdir(parents=True)
     print(f"Sending {args.minutes:g} min to \"{event['title']}\" in {args.window:g}s windows")
 
-    uploader = Uploader(api, args.event, folder, args.window, status, args.phrase)
+    uploader = Uploader(api, args.event, folder, args.window, status, args.modes, args.phrase)
     uploader.start()
     reason = "stopped"
     try:

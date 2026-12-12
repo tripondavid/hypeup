@@ -11,8 +11,9 @@
   },
   "dependencies": {
     "@clerk/nextjs": "^7.15.0",
+    "@fontsource-variable/dm-sans": "^5.3.1",
+    "@fontsource/anton": "^5.3.1",
     "@phosphor-icons/react": "^2.1.10",
-    "@ybouane/liquidglass": "1.0.3",
     "next": "15.5.29",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"

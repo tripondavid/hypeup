@@ -41,6 +41,7 @@ The database is `hypeup.db` at the repo root (`DATABASE_URL`); it is created and
 | `POST /campaigns` (multipart `logo` + `data` JSON) | Brand only. Budget = videos × price, held with a `LOCK` row. Logo: png, jpg or webp, up to 5 MB |
 | `PATCH /campaigns/{id}` | `maxVideos`, `payoutPerVideoEur`, `endsAt`; `409 BUDGET_EXHAUSTED` if the held money doesn't cover it |
 | `POST /campaigns/{id}/close` | Declines pending offers, `REFUND` of what is left, `CLOSED`. Also happens by itself after `endsAt` |
+| `DELETE /campaigns/{id}` | Owner brand; only events with no videos and no accepted offer (else `409 EVENT_HAS_ACTIVITY`, close it instead). Removes its rows and its own files |
 | `GET /campaigns/{id}/ledger`, `GET /campaigns/{id}/submissions` | Owner brand only |
 | `POST /submissions` (multipart `video` + `data` JSON) | Influencer only, `.mp4` up to 100 MB. Returns `PENDING`; the audit runs in the background |
 | `POST /submissions/{id}/recheck-metrics` | Owner brand, only while `AWAITING_METRICS`: reads the post's numbers again and pays if views reached `minViews` (demo **Re-check views** button). `409 NOT_WAITING` otherwise |

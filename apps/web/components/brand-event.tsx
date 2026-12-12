@@ -1,18 +1,20 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Check } from "@phosphor-icons/react";
 import type { BlindOffer, Campaign, Influencer, Submission, SuggestedInfluencer } from "@contracts/types";
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/errors";
-import { cents, count, day, eur, moment, PLATFORM, submissionState } from "@/lib/format";
+import { cents, count, day, eur, moment, percent, PLATFORM, submissionState } from "@/lib/format";
 import { useAction, useLoad } from "@/lib/hooks";
 import { describeRules } from "@/lib/rules";
+import { ChangeCover } from "./event-list";
+import { TopUpDialog } from "./top-up";
 import { ClipsTab } from "./clips";
 import { RecheckViews } from "./scorecard";
-import { Avatar, Back, Badge, Dialog, EventLogo, Ledger, Waiting } from "./ui";
+import { Avatar, Back, Badge, Dialog, EventLogo, Ledger, Video, Waiting } from "./ui";
 
 const TABS = [["videos", "Videos"], ["influencers", "Influencers"], ["clips", "Clips"], ["brief", "Brief"]] as const;
 const freeBudget = (event: Campaign) => cents(event.escrowRemainingEur - event.committedEur);
@@ -20,7 +22,8 @@ const freeBudget = (event: Campaign) => cents(event.escrowRemainingEur - event.c
 export function BrandEvent({ id }: { id: string }) {
   const router = useRouter();
   const path = usePathname();
-  const tab = useSearchParams().get("tab") ?? "videos";
+  const params = useSearchParams();
+  const tab = params.get("tab") ?? "videos";
   const [toppingUp, setToppingUp] = useState(false);
   const { data, error, reload } = useLoad(async () => {
     const [event, submissions, ledger, influencers] = await Promise.all([api.campaign(id), api.submissions(id), api.ledger(id), api.influencers()]);
@@ -39,15 +42,21 @@ export function BrandEvent({ id }: { id: string }) {
         <EventLogo event={event} />
         <div><h1>{event.title}</h1><p>{event.status === "OPEN" ? `Open until ${day(event.endsAt)}` : "Ended"} · {event.maxVideos} {event.maxVideos === 1 ? "video" : "videos"} × {eur(event.payoutPerVideoEur)}</p></div>
       </div>
-      {event.status === "OPEN" && <button className="button" onClick={() => setToppingUp(true)}>Top up budget</button>}
+      <div className="row"><ChangeCover event={event} />
+        {event.status === "OPEN" && <button className="button" onClick={() => setToppingUp(true)}>Top up budget</button>}
+      </div>
     </div>
     <div className="stack">
+      {params.get("created") === "1" && tab === "influencers" && event.status === "OPEN" &&
+        <div className="event-success row" role="status"><Check weight="bold" size={22} aria-hidden />
+          <div><h2>Your event is live</h2><p>Invite a creator below. Each offer reserves its price from your budget.</p></div>
+        </div>}
       {error && <p className="error" role="status">{error}</p>}
       {unpaid.length > 0 && <div className="notice" role="status">
         <span><strong>{unpaid.length === 1 ? "A video passed but the budget is used up" : `${unpaid.length} videos passed but the budget is used up`}</strong>Top up to pay {unpaid.length === 1 ? "it" : "them"}.</span>
         {event.status === "OPEN" && <button className="button primary" onClick={() => setToppingUp(true)}>Top up</button>}
       </div>}
-      <HeldFunds event={event} />
+      {tab !== "clips" && <HeldFunds event={event} />}
       <div className="tabs" role="group" aria-label="Event sections">{TABS.map(([key, label]) => <button key={key} aria-pressed={tab === key}
         onClick={() => router.replace(`${path}?tab=${key}`, { scroll: false })}>{label}</button>)}</div>
       {tab === "videos" && <div className="split">
@@ -107,25 +116,63 @@ function Influencers({ event, onChange }: { event: Campaign; onChange: () => voi
   return <section className="panel stack">
     <h2>Suggested for this event</h2>
     {people.length ? <ul className="list">{people.map(row => <Person key={row.influencer.id} row={row} event={event}
-      offer={offers.find(offer => offer.influencerId === row.influencer.id)} onOffer={() => setChosen(row.influencer)} />)}</ul>
+      offer={offers.find(offer => offer.influencerId === row.influencer.id)} onOffer={() => setChosen(row.influencer)} onChange={() => { reloadOffers(); onChange(); }} />)}</ul>
       : <div className="empty"><p>No influencer shares this event’s tags yet.</p></div>}
     {chosen && <OfferDialog event={event} influencer={chosen} onClose={() => setChosen(undefined)} onChange={() => { reloadOffers(); onChange(); }} />}
   </section>;
 }
 
-function Person({ row: { influencer, reasons, score }, event, offer, onOffer }: { row: SuggestedInfluencer; event: Campaign; offer?: BlindOffer; onOffer: () => void }) {
+function Person({ row: { influencer, reasons, score }, event, offer, onOffer, onChange }: {
+  row: SuggestedInfluencer; event: Campaign; offer?: BlindOffer; onOffer: () => void; onChange: () => void;
+}) {
+  const { busy, message, run } = useAction();
+  const [profile, setProfile] = useState(false);
   return <li>
     <Avatar influencer={influencer} />
     <div className="main">
-      <strong>{influencer.handle}</strong> <span className="muted">{PLATFORM[influencer.platform]} · {count(influencer.followers)} followers · {count(influencer.avgViews)} views on average</span>
+      <button className="text-button" onClick={() => setProfile(true)}>{influencer.handle} · View profile</button> <span className="muted">{PLATFORM[influencer.platform]} · {count(influencer.followers)} followers · {count(influencer.avgViews)} views on average</span>
       <div className="chips" style={{ marginTop: 6 }}>{reasons.map(reason => <span className="chip" key={reason}>{reason}</span>)}</div>
     </div>
     <span className="row">
       <span className="muted">{Math.round(score * 100)}% match</span>
       {offer && <Badge tone={OFFER[offer.status][0]}>{OFFER[offer.status][1]} · {eur(offer.offeredPayoutEur)}</Badge>}
+      {offer?.status === "PENDING" && <button className="button" disabled={busy} onClick={() => run(async () => { await api.withdrawOffer(offer.id); onChange(); })}>{busy ? "Withdrawing…" : "Withdraw"}</button>}
       {(!offer || offer.status === "DECLINED" || offer.status === "WITHDRAWN") && event.status === "OPEN" && <button className="button" onClick={onOffer}>Send offer</button>}
+      {message && <span className="error" role="alert">{message}</span>}
     </span>
+    {profile && <CreatorProfile person={influencer} onClose={() => setProfile(false)} />}
   </li>;
+}
+
+function CreatorProfile({ person, onClose }: { person: Influencer; onClose: () => void }) {
+  const { data, error, reload } = useLoad(async () => {
+    const events = await api.campaigns(true);
+    const results = await Promise.allSettled(events.map(event => api.submissions(event.id)));
+    const videos = results.flatMap(result => result.status === "fulfilled" ? result.value : [])
+      .filter(video => video.influencerId === person.id)
+      .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)).slice(0, 3);
+    return { videos, partial: results.some(result => result.status === "rejected") };
+  }, person.id);
+  return <Dialog title={person.handle} onClose={onClose}>
+    <div className="row creator-profile"><Avatar influencer={person} />
+      <div><strong>{PLATFORM[person.platform]} · {person.zone}</strong><p className="muted">{person.tags.join(" · ")}</p></div>
+    </div>
+    <dl className="figures">
+      <div className="figure"><strong>{count(person.followers)}</strong><span>followers</span></div>
+      <div className="figure"><strong>{count(person.avgViews)}</strong><span>avg. views</span></div>
+      <div className="figure"><strong>{percent(person.engagementRatio)}</strong><span>engagement</span></div>
+    </dl>
+    <h3>Recent videos for your brand</h3>
+    {!data ? <Waiting error={error} retry={reload} /> : <>
+      {data.partial && <p className="muted">Some events couldn’t load. <button className="text-button" onClick={reload}>Try again</button></p>}
+      {!data.partial && !data.videos.length && <p className="muted">No videos sent to your events yet.</p>}
+      {data.videos.map(video => <div key={video.id} className="stack tight">
+        <Video url={video.videoUrl} label={video.caption || "Submitted video"} />
+        <Link className="text-button clamp" href={`/brand/events/${video.campaignId}/videos/${video.id}`}>{video.caption || "View scorecard"}</Link>
+      </div>)}
+    </>}
+    <button className="button" onClick={onClose}>Close</button>
+  </Dialog>;
 }
 
 function OfferDialog({ event, influencer, onClose, onChange }: { event: Campaign; influencer: Influencer; onClose: () => void; onChange: () => void }) {
@@ -143,7 +190,7 @@ function OfferDialog({ event, influencer, onClose, onChange }: { event: Campaign
   return <Dialog title={`Offer for ${influencer.handle}`} onClose={onClose}>
     <form className="stack" onSubmit={submit => { submit.preventDefault(); send(); }}>
       <label>Price for the video, €<input type="number" min={1} step="0.01" value={price || ""} onChange={change => { setPrice(change.target.valueAsNumber); clear(); }} required autoFocus />
-        <small>{eur(freeBudget(event))} of the budget is free. The price is set aside until the video is paid or the offer is declined.</small></label>
+        <small>{eur(freeBudget(event))} of the budget is free. The price is set aside until the video is paid, or the offer is declined or withdrawn.</small></label>
       <label>Message<textarea rows={3} value={text} onChange={change => setText(change.target.value)} maxLength={1000} required /></label>
       {short && gap ? <div className="notice" role="alert">
         <span><strong>Budget used up</strong>{eur(short.free)} left, this needs {eur(short.needed)}.</span>
@@ -154,30 +201,6 @@ function OfferDialog({ event, influencer, onClose, onChange }: { event: Campaign
         <button type="button" className="button" onClick={onClose}>Cancel</button>
       </div>
       {short && <p className="muted">Top up, or enter a lower price above.</p>}
-    </form>
-  </Dialog>;
-}
-
-function TopUpDialog({ event, amount, onClose, onDone }: { event: Campaign; amount: number; onClose: () => void; onDone: () => void }) {
-  const { busy, message, run } = useAction();
-  function submit(change: FormEvent<HTMLFormElement>) {
-    change.preventDefault();
-    const form = new FormData(change.currentTarget);
-    run(async () => {
-      await api.topUp(event.id, cents(Number(form.get("amount"))), Number(form.get("videos")) || undefined);
-      onDone();
-      onClose();
-    });
-  }
-  return <Dialog title="Top up the budget" onClose={onClose}>
-    <form className="stack" onSubmit={submit}>
-      <div className="fields">
-        <label>Amount, €<input type="number" name="amount" min={1} step="0.01" defaultValue={amount} required autoFocus /></label>
-        <label>Extra videos<input type="number" name="videos" min={0} defaultValue={0} /></label>
-      </div>
-      <p className="muted">Videos waiting for budget are paid first, oldest first. Payments are simulated in this version.</p>
-      {message && <p className="error" role="alert">{message}</p>}
-      <div className="row"><button className="button primary" disabled={busy}>{busy ? "Adding…" : "Top up"}</button><button type="button" className="button" onClick={onClose}>Cancel</button></div>
     </form>
   </Dialog>;
 }

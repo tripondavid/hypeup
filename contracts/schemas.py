@@ -386,6 +386,7 @@ class EventClip(BaseModel):
     # e.g. "Wait for the drop", so viewers stop scrolling. The AI suggests it, the user can edit it
     # (PATCH /clips/{id} re-renders), FFmpeg drawtext renders it. None = no hook.
     hookText: Optional[str] = None
+    reason: Optional[str] = None  # one sentence for the user: why this moment was picked. None = not known
     aspectRatio: AspectRatio = "9:16"
     reframe: ReframeMethod
     clipUrl: str

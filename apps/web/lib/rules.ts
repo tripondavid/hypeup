@@ -11,7 +11,7 @@ export const mentions = (text: string, brand: string) => brand.trim() ? (text.ma
 export const disclosed = (caption: string) => DISCLOSURE.test(caption);
 
 /** What the influencer can still fix in the caption before sending. The real check runs on the server. */
-export function captionHints(caption: string, rules: CampaignRules): { label: string; done: boolean }[] {
+export function captionHints(caption: string, rules: Pick<CampaignRules, "requiredHashtags" | "requireCampaignDisclosure">): { label: string; done: boolean }[] {
   const hints = rules.requiredHashtags.map(tag => ({ label: tag, done: missingHashtags(caption, [tag]).length === 0 }));
   if (rules.requireCampaignDisclosure) hints.push({ label: "Says it’s an ad, e.g. #ad", done: disclosed(caption) });
   return hints;
@@ -32,4 +32,10 @@ export function describeRules(rules: CampaignRules): string[] {
   if (rules.bannedCompetitors.length) list.push(`Doesn’t show ${rules.bannedCompetitors.join(", ")}`);
   if (rules.blockHateSpeech) list.push("No hate speech");
   return list;
+}
+
+export function captionWithRequirements(caption: string, rules: Pick<CampaignRules, "requiredHashtags" | "requireCampaignDisclosure">) {
+  const tags = new Map(missingHashtags(caption, rules.requiredHashtags).map(tag => [tag.toLowerCase(), tag]));
+  const next = [caption.trimEnd(), ...tags.values()].filter(Boolean).join(" ");
+  return rules.requireCampaignDisclosure && !disclosed(next) ? (next + " #ad").trimStart() : next;
 }

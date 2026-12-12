@@ -3,7 +3,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { CalendarBlank, EnvelopeSimple, FilmSlate, Plus, Wallet } from "@phosphor-icons/react";
+import { CalendarBlank, EnvelopeSimple, FilmSlate, Plus, Swap, Wallet } from "@phosphor-icons/react";
 import type { AccountRole, Influencer, User } from "@contracts/types";
 import { api, isMock, readSession } from "@/lib/api";
 import { ClerkSignOut } from "./clerk-auth";
@@ -19,6 +19,7 @@ export const useAccount = () => useContext(AccountContext)!;
 const LINKS = {
   BRAND: [
     { href: "/brand", label: "Events", icon: CalendarBlank },
+    { href: "/brand/clips", label: "Clip Studio", icon: FilmSlate },
     { href: "/brand/events/new", label: "New event", icon: Plus },
   ],
   INFLUENCER: [
@@ -64,13 +65,16 @@ function Workspace({ role, children }: { role: AccountRole; children: ReactNode 
     <aside className="sidebar">
       <Link className="wordmark" href="/"><img src="/logo.png" alt="HypeUp" width={96} height={32} /></Link>
       <nav aria-label="Main">{links.map(({ href, label, icon: Icon }) => <Link key={href} href={href} aria-current={current === href ? "page" : undefined}>
-        <Icon size={18} aria-hidden /> {label}
+        <Icon size={20} weight={current === href ? "duotone" : "regular"} aria-hidden /> {label}
         {href.endsWith("/offers") && waiting > 0 && <span className="nav-count" aria-label={`${waiting} waiting`}>{waiting}</span>}
       </Link>)}</nav>
       <div className="account">
-        <span className="who"><strong>{me?.user.displayName}</strong>{me?.influencer && <span className="muted"> {me.influencer.handle}</span>}</span>
+        {me && <span className="who">
+          <span className="avatar" aria-hidden>{me.user.displayName.slice(0, 1)}</span>
+          <span><strong>{me.user.displayName}</strong><span className="muted">{me.influencer?.handle ?? "Brand"}</span></span>
+        </span>}
         {isMock && <button className="text-button quiet" onClick={reset}>Reset demo data</button>}
-        {readSession()?.clerk ? <ClerkSignOut /> : <Link className="text-button" href="/#accounts">Switch account</Link>}
+        {readSession()?.clerk ? <ClerkSignOut /> : <Link className="text-button" href="/#accounts"><Swap size={16} aria-hidden />Switch account</Link>}
       </div>
     </aside>
     <main id="main" tabIndex={-1}>

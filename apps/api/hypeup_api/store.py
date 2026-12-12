@@ -135,6 +135,26 @@ class Store:
                 self._ledger(c, campaign_id, "REFUND", r["escrow_remaining_cents"], clock.iso(clock.now()))
             return "CLOSED"
 
+    def delete_campaign(self, campaign_id: str) -> tuple[str, list[str]]:
+        """Removes an event and everything that belongs only to it, if nothing binding happened yet.
+        Returns ("DELETED", media URLs of its files) or ("HAS_ACTIVITY", []) when videos were sent or an offer was
+        accepted: those keep payment and wallet records, so the event must be closed instead."""
+        with self.conn() as c, db.transaction(c):
+            if c.execute("SELECT 1 FROM submissions WHERE campaign_id = ? UNION "
+                         "SELECT 1 FROM offers WHERE campaign_id = ? AND status = 'ACCEPTED' UNION "
+                         "SELECT 1 FROM ledger_entries WHERE campaign_id = ? AND type IN ('RELEASE', 'FEE')",
+                         (campaign_id, campaign_id, campaign_id)).fetchone():
+                return "HAS_ACTIVITY", []
+            urls = [c.execute("SELECT logo_url FROM campaigns WHERE id = ?", (campaign_id,)).fetchone()[0]]
+            urls += [r["video_url"] for r in c.execute("SELECT video_url FROM footage WHERE campaign_id = ?", (campaign_id,))]
+            urls += [json.loads(r["doc"])["clipUrl"] for r in c.execute("SELECT doc FROM clips WHERE campaign_id = ?", (campaign_id,))]
+            clip_ids = [r["id"] for r in c.execute("SELECT id FROM clips WHERE campaign_id = ?", (campaign_id,))]
+            footage_ids = [r["id"] for r in c.execute("SELECT id FROM footage WHERE campaign_id = ?", (campaign_id,))]
+            for table in ("clips", "footage", "offers", "ledger_entries"):
+                c.execute(f"DELETE FROM {table} WHERE campaign_id = ?", (campaign_id,))
+            c.execute("DELETE FROM campaigns WHERE id = ?", (campaign_id,))
+        return "DELETED", urls + [f"clip:{i}" for i in clip_ids] + [f"footage:{i}" for i in footage_ids]
+
     def close_expired(self) -> None:
         """Events past endsAt close on the next request (no scheduler in the hackathon build)."""
         for sweep in self.sweepers:

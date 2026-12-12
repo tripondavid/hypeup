@@ -29,11 +29,15 @@ export interface Api {
   sendOffer(offer: NewOffer): Promise<BlindOffer>;
   offers(campaignId?: string): Promise<BlindOffer[]>;
   answerOffer(id: string, answer: "accept" | "decline"): Promise<BlindOffer>;
+  /** Brand only, while the influencer hasn't answered. Frees the money set aside. */
+  withdrawOffer(id: string): Promise<BlindOffer>;
   submit(video: File, data: NewSubmission): Promise<Submission>;
   submission(id: string): Promise<Submission>;
   /** null until the audit finishes. */
   scorecard(submissionId: string): Promise<AuditScorecard | null>;
   recheckViews(submissionId: string): Promise<Submission>;
+  /** The brand decides a video whose checks couldn't all run. Approving pays it. */
+  review(submissionId: string, approve: boolean): Promise<Submission>;
   submissions(campaignId: string): Promise<Submission[]>;
   ledger(campaignId: string): Promise<LedgerEntry[]>;
   myLedger(): Promise<LedgerEntry[]>;
@@ -93,6 +97,9 @@ async function call<T>(method: string, path: string, body?: object | FormData): 
   return reply as T;
 }
 
+/** Sponsor mode fills up with ordinary moments when the logo isn't on screen. The worker centres only those. */
+const showsLogo = (clip: EventClip) => clip.mode !== "SPONSOR" || clip.reframe !== "CENTER_CROP";
+
 const id = encodeURIComponent;
 function upload(field: string, file: File, data?: object) {
   const form = new FormData();
@@ -108,12 +115,13 @@ const httpApi: Api = {
   createCampaign: (logo, data) => call("POST", "/campaigns", upload("logo", logo, data)),
   campaigns: mine => call("GET", mine ? "/campaigns?mine=true" : "/campaigns"),
   campaign: key => call("GET", `/campaigns/${id(key)}`),
-  topUp: (key, amountEur, addVideos) => call("POST", `/campaigns/${id(key)}/top-up`, { amountEur, ...(addVideos && { addVideos }) }),
+  topUp: (key, amountEur, addVideos) => call("POST", `/campaigns/${id(key)}/top-up`, { amountEur, ...(addVideos !== undefined && { addVideos }) }),
   suggestedInfluencers: key => call("GET", `/campaigns/${id(key)}/suggested-influencers`),
   influencers: () => call("GET", "/influencers"),
   sendOffer: offer => call("POST", "/offers", offer),
   offers: key => call("GET", key ? `/offers?campaignId=${id(key)}` : "/offers"),
   answerOffer: (key, answer) => call("POST", `/offers/${id(key)}/${answer}`),
+  withdrawOffer: key => call("POST", `/offers/${id(key)}/withdraw`),
   submit: (video, data) => call("POST", "/submissions", upload("video", video, data)),
   submission: key => call("GET", `/submissions/${id(key)}`),
   scorecard: key => call<AuditScorecard>("GET", `/submissions/${id(key)}/scorecard`).catch(error => {
@@ -121,12 +129,13 @@ const httpApi: Api = {
     throw error;
   }),
   recheckViews: key => call("POST", `/submissions/${id(key)}/recheck-metrics`),
+  review: (key, approve) => call("POST", `/submissions/${id(key)}/review`, { approve }),
   submissions: key => call("GET", `/campaigns/${id(key)}/submissions`),
   ledger: key => call("GET", `/campaigns/${id(key)}/ledger`),
   myLedger: () => call("GET", "/influencers/me/ledger"),
   uploadFootage: (key, video) => call("POST", `/campaigns/${id(key)}/footage`, upload("video", video)),
-  makeClips: (key, mode) => call("POST", `/footage/${id(key)}/clips`, { mode }),
-  clips: key => call("GET", `/campaigns/${id(key)}/clips`),
+  makeClips: async (key, mode) => (await call<EventClip[]>("POST", `/footage/${id(key)}/clips`, { mode })).filter(showsLogo),
+  clips: async key => (await call<EventClip[]>("GET", `/campaigns/${id(key)}/clips`)).filter(showsLogo),
   editClip: (key, change) => call("PATCH", `/clips/${id(key)}`, change),
   tiktokStatus: () => call("GET", "/oauth/tiktok/status"),
   tiktokStart: () => call("GET", "/oauth/tiktok/start"),

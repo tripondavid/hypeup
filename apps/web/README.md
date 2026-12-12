@@ -33,6 +33,6 @@ npm run dev      # http://localhost:3000
 | `components/` | Screens. `app/` only has routes |
 | `public/demo/` | Offline media made from `docs/pillar-1/stage-rehearsal.zip`, with the clips cut to 9:16 |
 
-[2026-12-12 14:00] [@dorianpop1512@gmail.com] Open points with the api: no route lists an influencer's own videos, so **My videos** remembers the ones sent from this browser plus the paid ones. The screens don't use `POST /submissions/{id}/review` for `NEEDS_REVIEW` yet. With the api, views are only known for the post links in `contracts/fixtures/post-metrics.json`.
+[2026-12-12 15:09] [@dorianpop1512@gmail.com] Open points with the api: no route lists an influencer's own videos, so **My videos** remembers the ones sent from this browser plus the paid ones. The brand decides `NEEDS_REVIEW` videos on the video's page (`POST /submissions/{id}/review`). With the api, views are only known for the post links in `contracts/fixtures/post-metrics.json`.
 
 [2026-12-12 15:04] [@dorianpop1512@gmail.com] For David and Cristian: what the web app expects from the api and the ai-worker is in [INTEGRATION.md](INTEGRATION.md).

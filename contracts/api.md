@@ -10,7 +10,7 @@
 - Auth: `Authorization: Bearer <token>` from `POST /auth/login`. Routes marked BRAND or INFLUENCER return `403` for the other role, and `403` when the caller does not own the resource (for example another brand's event).
 - Errors: `{"error": {"code": "BUDGET_EXHAUSTED", "message": "..."}}` with `400` invalid input, `401` no token, `403` wrong role or owner, `404` not found, `409` conflict (state does not allow it), `422` schema validation.
 - `BUDGET_EXHAUSTED` (`409`) carries `{ "freeEur": number, "neededEur": number }` in `error.details`, so the web app can show "€X left, this needs €Y: top up the budget or lower the price" with a **Top up** button.
-- [2026-12-12 13:43] [@david] Error codes used by the api: `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `BAD_REQUEST`, `VALIDATION_ERROR`, `UNKNOWN_USER`, `EVENT_CLOSED`, `BUDGET_EXHAUSTED`, `OFFER_NOT_ACCEPTED`, `OFFER_COMPLETED`, `UNSUPPORTED_FILE`, `FILE_TOO_LARGE`, `EMPTY_FILE`, `OFFER_PENDING`, `OFFER_ANSWERED`, `LIMIT_REACHED`, `UNREADABLE_VIDEO`, `WORKER_UNAVAILABLE`, `NOT_WAITING`, `NOT_IN_REVIEW`, `AUDIT_IN_PROGRESS`, `INTERNAL`. Uploads: videos `.mp4` up to 100 MB, logos png/jpg/webp up to 5 MB. Responses leave out fields that are null.
+- [2026-12-12 13:43] [@david] Error codes used by the api: `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `BAD_REQUEST`, `VALIDATION_ERROR`, `UNKNOWN_USER`, `EVENT_CLOSED`, `BUDGET_EXHAUSTED`, `OFFER_NOT_ACCEPTED`, `OFFER_COMPLETED`, `UNSUPPORTED_FILE`, `FILE_TOO_LARGE`, `EMPTY_FILE`, `OFFER_PENDING`, `OFFER_ANSWERED`, `LIMIT_REACHED`, `UNREADABLE_VIDEO`, `WORKER_UNAVAILABLE`, `NOT_WAITING`, `NOT_IN_REVIEW`, `AUDIT_IN_PROGRESS`, `EVENT_HAS_ACTIVITY`, `INTERNAL`. Uploads: videos `.mp4` up to 100 MB, logos png/jpg/webp up to 5 MB. Responses leave out fields that are null.
 - Uploaded files are served at `GET /media/...` and referenced by URL in responses (`logoUrl`, `videoUrl`, `clipUrl`).
 - Mock modes: `NEXT_PUBLIC_USE_MOCK=true` makes the web app read fixtures instead of the api; `MOCK_AI=true` makes the ai-worker return deterministic results.
 
@@ -36,6 +36,7 @@
 | `POST /campaigns/{id}/top-up` | BRAND owner | `{ amountEur, addVideos? }` | `Campaign` | Adds to `budgetEur` and `escrowRemainingEur`, optionally raises `maxVideos`, writes another `LOCK`. Then pays `AWAITING_BUDGET` submissions, oldest first, while free budget lasts. `409` if `CLOSED`. |
 | `PATCH /campaigns/{id}` | BRAND owner | `{ maxVideos?, payoutPerVideoEur?, endsAt? }` | `Campaign` | Other ways to adjust: fewer videos, a lower price for future videos, a later end. `409` if the change would need more money than is free (top up first). |
 | `POST /campaigns/{id}/close` | BRAND owner | — | `Campaign` | Writes `REFUND` for `escrowRemainingEur`, sets `CLOSED`, declines pending offers. Also runs automatically at `endsAt` (the api checks on each request). |
+| `DELETE /campaigns/{id}` | BRAND owner | — | `{ id, deleted: true }` | Only while nothing binding happened: no videos sent and no offer accepted. Removes the event, its pending/declined offers, held-money rows, recordings, clips and their files (shared `/media/demo/` files stay). `409 EVENT_HAS_ACTIVITY` otherwise: close the event instead, so payment and wallet records stay. |
 
 ### Influencers
 
@@ -43,7 +44,6 @@
 | --- | --- | --- | --- |
 | `GET /influencers` | BRAND | query `?tag=&zone=` | `Influencer[]` |
 | `GET /influencers/{id}` | any | — | `Influencer` |
-| `PATCH /influencers/me` | INFLUENCER | `{ tags?, zone? }` | `Influencer` |
 
 ### Blind offers (Pillar III)
 
@@ -124,3 +124,9 @@ On a finished audit the api, in one database transaction:
 > [2026-12-12 15:28] [@david] Added `GET /campaigns/{id}/footage` (owner brand) to list an event's recordings.
 
 > [2026-12-12 15:53] [@david] Brands can withdraw a pending offer (`POST /offers/{id}/withdraw`, new status `WITHDRAWN`).
+
+> [2026-12-12 16:16] [@dorianpop1512@gmail.com] `EventClip` has an optional `reason`: one sentence telling the user why the moment was picked. `POST /footage/{id}/clips` may return `[]` when nothing stands out.
+
+> [2026-12-12 16:41] [@david] Added `DELETE /campaigns/{id}` (owner brand; only events without videos or accepted offers).
+
+> [2026-12-12 16:42] [@david] Influencer tags are read-only: shown to the influencer (`GET /me` → `influencer.tags`) but not editable by them, so `PATCH /influencers/me` was removed. Tags come from HypeUp's profiling (seed data for now).

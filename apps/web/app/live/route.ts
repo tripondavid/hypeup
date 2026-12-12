@@ -35,7 +35,7 @@ function describe(recording: Recording): LiveStatus {
   }
   return {
     state, link: recording.link, startedAt: recording.startedAt, clips: saved.clips ?? 0, samples: saved.samples ?? 0,
-    failures: saved.failures ?? 0, ...(problem && { problem: friendly(problem) }),
+    failures: saved.failures ?? 0, ...(saved.processing && running(recording) && { processing: saved.processing }), ...(problem && { problem: friendly(problem) }),
   };
 }
 
@@ -46,10 +46,13 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const { event, link, phrase = "" } = await request.json().catch(() => ({})) as { event?: unknown; link?: unknown; phrase?: unknown };
+  const { event, link, phrase = "", modes = [] } = await request.json().catch(() => ({})) as Record<"event" | "link" | "phrase" | "modes", unknown>;
   if (typeof event !== "string" || !EVENT.test(event)) return fail(400, "BAD_REQUEST", "Which event is this for?");
   if (typeof link !== "string" || !LINK.test(link)) return fail(400, "BAD_REQUEST", "Use a link like https://www.tiktok.com/@name/live");
   if (typeof phrase !== "string" || phraseProblem(phrase)) return fail(400, "BAD_REQUEST", phraseProblem(String(phrase)));
+  if (!Array.isArray(modes) || modes.some(mode => mode !== "HIGHLIGHTS" && mode !== "SPONSOR") || !(modes.length || phrase)) {
+    return fail(400, "BAD_REQUEST", "Choose what to clip.");
+  }
   const user = await owner(request, event).catch(() => undefined);
   if (user === undefined) return fail(502, "OFFLINE", "Can’t reach the HypeUp server. Check that it’s running, then try again.");
   if (!user) return fail(403, "FORBIDDEN", "Only the brand that owns this event can connect a live.");
@@ -63,7 +66,7 @@ export async function POST(request: Request) {
   const statusFile = join(folder, `status-${Date.now()}.json`);
   const child = spawn(python(root), [
     join(root, "scripts/live-capture/live_to_event.py"), link, "--event", event, "--user", user, "--api", API,
-    "--minutes", String(MINUTES), "--status", statusFile, ...(phrase ? [`--phrase=${phrase}`] : []),
+    "--minutes", String(MINUTES), "--status", statusFile, ...(modes.length ? ["--modes", [...new Set(modes)].join(",")] : []), ...(phrase ? [`--phrase=${phrase}`] : []),
   ], { cwd: root, stdio: ["pipe", "ignore", "pipe"], windowsHide: true, env: { ...process.env, PYTHONIOENCODING: "utf-8" } });
   const recording: Recording = { event, link, startedAt, statusFile, child, errors: "" };
   child.stderr?.on("data", chunk => { recording.errors = (recording.errors + chunk).slice(-2000); });

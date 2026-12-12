@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import config
 from contracts.schemas import AspectRatio, ClipMode, ReframeMethod
@@ -32,8 +32,30 @@ class ReframePlan:
     crop_box_px: Optional[Tuple[int, int, int, int]] = None  # (x, y, w, h) in source pixels
 
 
+@dataclass(frozen=True)
+class KeyframeTarget:
+    t_sec: float
+    brand_boxes: Tuple[Tuple[int, int, int, int], ...] = ()
+    subject_box: Optional[Tuple[int, int, int, int]] = None
+
+
 def target_dimensions(aspect_ratio: AspectRatio) -> Tuple[int, int]:
     return _ASPECT_DIMS.get(aspect_ratio, (720, 1280))
+
+
+def aspect_ratio_matches(
+    src_w: int,
+    src_h: int,
+    aspect_ratio: AspectRatio = "9:16",
+    tolerance: float = 0.05,
+) -> bool:
+    """Return True if source video aspect ratio already matches target aspectRatio within tolerance."""
+    if src_w <= 0 or src_h <= 0:
+        return False
+    dst_w, dst_h = target_dimensions(aspect_ratio)
+    src_ratio = src_w / float(src_h)
+    dst_ratio = dst_w / float(dst_h)
+    return abs(src_ratio - dst_ratio) / dst_ratio <= tolerance
 
 
 def _even(value: int, minimum: int = 2) -> int:
@@ -106,7 +128,7 @@ def choose_reframe_plan(
     dst_w, dst_h = target_dimensions(aspect_ratio)
     crop_w, crop_h = _compute_crop_size(src_w, src_h, dst_w, dst_h)
 
-    if mode == "SPONSOR" and logo_box is not None and len(logo_box) == 4:
+    if logo_box is not None and len(logo_box) == 4:
         lx1, ly1, lx2, ly2 = _norm_box_to_pixels(logo_box, src_w, src_h, pad_frac=0.08)
         logo_w = lx2 - lx1
         logo_h = ly2 - ly1
@@ -141,6 +163,15 @@ def choose_reframe_plan(
 
     if subject_box is not None and len(subject_box) == 4:
         sx1, sy1, sx2, sy2 = _norm_box_to_pixels(subject_box, src_w, src_h, pad_frac=0.0)
+        if (sx2 - sx1) > crop_w or (sy2 - sy1) > crop_h:
+            return ReframePlan(
+                method="FIT_BLUR_PAD",
+                filter_spec=build_fit_with_blur_filter(dst_w, dst_h),
+                uses_filter_complex=True,
+                dst_w=dst_w,
+                dst_h=dst_h,
+                crop_box_px=None,
+            )
         cx = max(0, min(src_w - crop_w, (sx1 + sx2) // 2 - crop_w // 2))
         cy = max(0, min(src_h - crop_h, (sy1 + sy2) // 2 - crop_h // 2))
         return ReframePlan(
@@ -160,6 +191,213 @@ def choose_reframe_plan(
         dst_w=dst_w,
         dst_h=dst_h,
         crop_box_px=crop_px,
+    )
+
+
+def smooth_crop_positions(
+    keyframes: Sequence[Tuple[float, float]],
+    max_offset: int,
+    max_velocity_px_per_sec: float = 220.0,
+) -> List[Tuple[float, float]]:
+    """Clamp crop offsets, smooth interior points [0.25, 0.5, 0.25], and limit pan velocity."""
+    if not keyframes:
+        return []
+    upper = float(max(0, int(max_offset)))
+    ordered = sorted((float(t), max(0.0, min(upper, float(v)))) for t, v in keyframes)
+    if len(ordered) == 1 or upper == 0.0:
+        return [(round(ordered[0][0], 3), round(ordered[0][1], 2))] if len(ordered) == 1 else [
+            (round(t, 3), 0.0) for t, _ in ordered
+        ]
+
+    times = [t for t, _ in ordered]
+    vals = [v for _, v in ordered]
+    smoothed = list(vals)
+    for i in range(1, len(vals) - 1):
+        smoothed[i] = 0.25 * vals[i - 1] + 0.5 * vals[i] + 0.25 * vals[i + 1]
+
+    vel_clamped = [max(0.0, min(upper, smoothed[0]))]
+    for i in range(1, len(smoothed)):
+        dt = max(0.05, times[i] - times[i - 1])
+        max_step = max_velocity_px_per_sec * dt
+        prev = vel_clamped[-1]
+        cur = max(prev - max_step, min(prev + max_step, smoothed[i]))
+        vel_clamped.append(max(0.0, min(upper, cur)))
+
+    return [(round(times[i], 3), round(vel_clamped[i], 2)) for i in range(len(times))]
+
+
+def build_dynamic_crop_expression(
+    keyframes: Sequence[Tuple[float, float]],
+    max_offset: int,
+) -> str:
+    """Build a clamped piecewise-linear FFmpeg crop x(t)/y(t) expression across keyframes."""
+    upper = max(0, int(max_offset))
+    if not keyframes or upper == 0:
+        return "0"
+
+    deduped: List[Tuple[float, float]] = []
+    for t_sec, val in sorted((float(t), max(0.0, min(float(upper), float(v)))) for t, v in keyframes):
+        if deduped and abs(t_sec - deduped[-1][0]) < 0.01:
+            deduped[-1] = (t_sec, val)
+        else:
+            deduped.append((t_sec, val))
+
+    if len(deduped) == 1:
+        return str(max(0, min(upper, int(round(deduped[0][1])))))
+
+    vals = [v for _, v in deduped]
+    if max(vals) - min(vals) <= 1.0:
+        return str(max(0, min(upper, int(round(sum(vals) / len(vals))))))
+
+    t0, x0 = deduped[0]
+    tk, xk = deduped[-1]
+    terms: List[str] = [f"lt(t,{t0:.3f})*{x0:.2f}"]
+    for i in range(len(deduped) - 1):
+        ti, xi = deduped[i]
+        tn, xn = deduped[i + 1]
+        dt = max(0.001, tn - ti)
+        slope = (xn - xi) / dt
+        if abs(slope) < 1e-4:
+            seg = f"{xi:.2f}"
+        else:
+            sign = "+" if slope >= 0 else "-"
+            seg = f"({xi:.2f}{sign}{abs(slope):.3f}*(t-{ti:.3f}))"
+        terms.append(f"gte(t,{ti:.3f})*lt(t,{tn:.3f})*{seg}")
+    terms.append(f"gte(t,{tk:.3f})*{xk:.2f}")
+    return f"clip({'+'.join(terms)},0,{upper})"
+
+
+def choose_dynamic_reframe_plan(
+    src_w: int,
+    src_h: int,
+    aspect_ratio: AspectRatio = "9:16",
+    mode: ClipMode = "HIGHLIGHTS",
+    keyframes: Optional[Sequence[KeyframeTarget]] = None,
+    logo_box: Optional[Sequence[int]] = None,
+    subject_box: Optional[Sequence[int]] = None,
+) -> ReframePlan:
+    """Choose smooth pan-and-scan dynamic crop across 1Hz keyframes, or fit-with-blur when wide targets would be clipped."""
+    if not keyframes:
+        return choose_reframe_plan(
+            src_w=src_w,
+            src_h=src_h,
+            aspect_ratio=aspect_ratio,
+            mode=mode,
+            logo_box=logo_box,
+            subject_box=subject_box,
+        )
+
+    dst_w, dst_h = target_dimensions(aspect_ratio)
+    crop_w, crop_h = _compute_crop_size(src_w, src_h, dst_w, dst_h)
+    max_x = max(0, src_w - crop_w)
+    max_y = max(0, src_h - crop_h)
+    default_cx = max_x // 2
+    default_cy = max_y // 2
+
+    raw_x: List[Tuple[float, float]] = []
+    raw_y: List[Tuple[float, float]] = []
+    saw_brand = False
+    saw_subject = False
+
+    def _union_px(boxes: Sequence[Sequence[int]], pad_frac: float) -> Tuple[int, int, int, int]:
+        pxs = [_norm_box_to_pixels(b, src_w, src_h, pad_frac=pad_frac) for b in boxes if len(b) == 4]
+        return (
+            min(p[0] for p in pxs),
+            min(p[1] for p in pxs),
+            max(p[2] for p in pxs),
+            max(p[3] for p in pxs),
+        )
+
+    for kf in sorted(keyframes, key=lambda k: k.t_sec):
+        brands = [b for b in kf.brand_boxes if len(b) == 4]
+        subj = kf.subject_box if (kf.subject_box is not None and len(kf.subject_box) == 4) else None
+
+        if mode == "SPONSOR":
+            targets = list(brands)
+            if brands:
+                saw_brand = True
+            if subj is not None:
+                saw_subject = True
+                if brands:
+                    targets.append(subj)
+                else:
+                    targets = [subj]
+            if targets:
+                ux1, uy1, ux2, uy2 = _union_px(targets, pad_frac=0.06 if brands else 0.0)
+                if brands and ((ux2 - ux1) > crop_w or (uy2 - uy1) > crop_h):
+                    return ReframePlan(
+                        method="FIT_BLUR_PAD",
+                        filter_spec=build_fit_with_blur_filter(dst_w, dst_h),
+                        uses_filter_complex=True,
+                        dst_w=dst_w,
+                        dst_h=dst_h,
+                        crop_box_px=None,
+                    )
+                cx = float((ux1 + ux2) // 2 - crop_w // 2)
+                cy = float((uy1 + uy2) // 2 - crop_h // 2)
+            else:
+                cx, cy = float(default_cx), float(default_cy)
+        else:
+            if brands:
+                saw_brand = True
+                ux1, uy1, ux2, uy2 = _union_px(brands, pad_frac=0.06)
+                if (ux2 - ux1) > crop_w or (uy2 - uy1) > crop_h:
+                    return ReframePlan(
+                        method="FIT_BLUR_PAD",
+                        filter_spec=build_fit_with_blur_filter(dst_w, dst_h),
+                        uses_filter_complex=True,
+                        dst_w=dst_w,
+                        dst_h=dst_h,
+                        crop_box_px=None,
+                    )
+                cx = float((ux1 + ux2) // 2 - crop_w // 2)
+                cy = float((uy1 + uy2) // 2 - crop_h // 2)
+            elif subj is not None:
+                saw_subject = True
+                sx1, sy1, sx2, sy2 = _norm_box_to_pixels(subj, src_w, src_h, pad_frac=0.0)
+                if (sx2 - sx1) > crop_w * 1.15 or (sy2 - sy1) > crop_h * 1.15:
+                    return ReframePlan(
+                        method="FIT_BLUR_PAD",
+                        filter_spec=build_fit_with_blur_filter(dst_w, dst_h),
+                        uses_filter_complex=True,
+                        dst_w=dst_w,
+                        dst_h=dst_h,
+                        crop_box_px=None,
+                    )
+                cx = float((sx1 + sx2) // 2 - crop_w // 2)
+                cy = float((sy1 + sy2) // 2 - crop_h // 2)
+            else:
+                cx, cy = float(default_cx), float(default_cy)
+
+        raw_x.append((kf.t_sec, cx))
+        raw_y.append((kf.t_sec, cy))
+
+    if not saw_brand and not saw_subject:
+        return choose_reframe_plan(
+            src_w=src_w,
+            src_h=src_h,
+            aspect_ratio=aspect_ratio,
+            mode=mode,
+            logo_box=logo_box,
+            subject_box=subject_box,
+        )
+
+    smooth_x = smooth_crop_positions(raw_x, max_offset=max_x)
+    smooth_y = smooth_crop_positions(raw_y, max_offset=max_y)
+    x_expr = build_dynamic_crop_expression(smooth_x, max_offset=max_x)
+    y_expr = build_dynamic_crop_expression(smooth_y, max_offset=max_y)
+    method: ReframeMethod = "LOGO_AWARE_CROP" if saw_brand else "SUBJECT_CROP"
+
+    first_x = max(0, min(max_x, int(round(smooth_x[0][1]))))
+    first_y = max(0, min(max_y, int(round(smooth_y[0][1]))))
+    filter_spec = f"crop=w={crop_w}:h={crop_h}:x='{x_expr}':y='{y_expr}',scale={dst_w}:{dst_h}:flags=lanczos,setsar=1"
+    return ReframePlan(
+        method=method,
+        filter_spec=filter_spec,
+        uses_filter_complex=False,
+        dst_w=dst_w,
+        dst_h=dst_h,
+        crop_box_px=(first_x, first_y, crop_w, crop_h),
     )
 
 

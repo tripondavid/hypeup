@@ -239,6 +239,7 @@ export interface EventClip {
   // e.g. "Wait for the drop 🔥", so viewers stop scrolling. The AI suggests it, the user can edit it
   // (PATCH /clips/{id} re-renders), FFmpeg drawtext renders it. Omitted = no hook.
   hookText?: string;
+  reason?: string; // one sentence for the user: why this moment was picked. Omitted = not known
   aspectRatio: AspectRatio;
   reframe: ReframeMethod;
   clipUrl: string;

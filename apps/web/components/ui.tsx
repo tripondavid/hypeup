@@ -43,10 +43,10 @@ export function Picture({ url, alt = "", onMissing }: { url: string; alt?: strin
 
 export const EventLogo = ({ event }: { event: Campaign }) => <span className="event-logo"><Picture url={event.logoUrl} alt={`${event.orgName} logo`} /></span>;
 
-export function Avatar({ influencer: { handle, avatarUrl } }: { influencer: Influencer }) {
+export function Avatar({ influencer: { id, handle, avatarUrl } }: { influencer: Influencer }) {
   const [missing, setMissing] = useState(false);
   return <span className="avatar" aria-hidden>{avatarUrl && !missing
-    ? <img src={serverUrl(avatarUrl)} alt="" ref={image => { if (image?.complete && !image.naturalWidth) setMissing(true); }} onError={() => setMissing(true)} />
+    ? <img src={(avatarUrl === `/media/demo/avatars/${id}.png` || avatarUrl === `/demo/avatars/${id}.png`) ? `/demo/${id}.webp` : serverUrl(avatarUrl)} alt="" ref={image => { if (image?.complete && !image.naturalWidth) setMissing(true); }} onError={() => setMissing(true)} />
     : handle.replace("@", "").slice(0, 1).toUpperCase()}</span>;
 }
 
@@ -88,15 +88,22 @@ export function VideoPicker({ label, hint, file, onPick }: { label: string; hint
   </div>;
 }
 
-export function Ledger({ rows, names, viewer }: { rows: LedgerEntry[]; names?: Map<string, string>; viewer: "BRAND" | "INFLUENCER" }) {
+export function Ledger({ rows, names, viewer, titles, captions }: {
+  titles?: Map<string, string | undefined>; captions?: Map<string, string | undefined>;
+  rows: LedgerEntry[]; names?: Map<string, string>; viewer: "BRAND" | "INFLUENCER" }) {
   return <div className="table-scroll"><table>
-    <thead><tr><th>When</th><th>What</th><th className="amount">Amount</th></tr></thead>
+    <thead><tr><th>When</th><th>{viewer === "INFLUENCER" ? "Event and video" : "What"}</th><th className="amount">Amount</th></tr></thead>
     <tbody>{[...rows].reverse().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(row => {
       const { label, sign } = LEDGER[row.type];
       const who = row.influencerId && names?.get(row.influencerId);
       return <tr key={row.id}>
         <td className="muted">{moment(row.createdAt)}</td>
-        <td>{viewer === "INFLUENCER" ? "Video payout" : label}{who && <span className="muted"> {who}</span>}</td>
+        <td className={viewer === "INFLUENCER" ? "wallet-video" : undefined}>{viewer === "INFLUENCER" ? <>
+          <strong>{titles?.get(row.campaignId) || "Event " + row.campaignId}</strong>
+          {row.submissionId && <Link className="clamp" href={`/influencer/videos/${row.submissionId}`}>
+            {captions?.get(row.submissionId) || "Video " + row.submissionId}
+          </Link>}
+        </> : label}{who && <span className="muted"> {who}</span>}</td>
         <td className="amount">{viewer === "INFLUENCER" ? "+" : sign}{eur(row.amountEur)}</td>
       </tr>;
     })}</tbody>

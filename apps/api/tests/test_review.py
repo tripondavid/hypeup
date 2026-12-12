@@ -2,6 +2,7 @@
 import json
 import sqlite3
 import time
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
@@ -294,3 +295,59 @@ def test_a_database_from_before_withdraw_is_upgraded(tmp_path):
     with sqlite3.connect(path) as c:
         assert "WITHDRAWN" in c.execute("SELECT sql FROM sqlite_master WHERE name = 'offers'").fetchone()[0]
     assert client.post(f"/offers/{offer_id}/withdraw", headers=auth(client, "usr_brand_volt")).json()["status"] == "WITHDRAWN"
+
+
+# ---- delete an event
+def _new_event(client, brand="usr_brand_nordic"):
+    payload = {"title": "Jazz Nights", "description": "Coffee and jazz", "websiteUrl": "https://example.com",
+               "tags": ["music"], "maxVideos": 2, "payoutPerVideoEur": 50,
+               "endsAt": clock.iso(clock.now() + timedelta(days=3)), "rules": {"targetBrandName": "Nordic Brew"}}
+    return client.post("/campaigns", headers=auth(client, brand), data={"data": json.dumps(payload)},
+                       files={"logo": ("logo.png", b"\x89PNG\r\n\x1a\n" + b"0" * 64, "image/png")}).json()
+
+
+def test_delete_an_untouched_event_removes_it_and_its_files(tmp_path):
+    from .test_m2 import mp4
+    client, app = make(tmp_path)
+    created = _new_event(client)
+    headers = auth(client, "usr_brand_nordic")
+    footage = client.post(f"/campaigns/{created['id']}/footage", headers=headers,
+                          files={"video": ("show.mp4", mp4(30), "video/mp4")}).json()
+    pending = client.post("/offers", headers=headers, json={"campaignId": created["id"], "influencerId": "inf_vlad_tiktok",
+                                                            "offeredPayoutEur": 50, "message": "Hi"}).json()
+    uploads = app.state.settings.uploads_dir
+    logo, video = uploads / created["logoUrl"][7:], uploads / footage["videoUrl"][7:]
+    assert logo.is_file() and video.is_file()
+    deleted = client.delete(f"/campaigns/{created['id']}", headers=headers)
+    assert deleted.status_code == 200 and deleted.json() == {"id": created["id"], "deleted": True}
+    assert client.get(f"/campaigns/{created['id']}", headers=headers).status_code == 404
+    assert not logo.exists() and not video.exists()
+    assert client.post(f"/offers/{pending['id']}/accept", headers=auth(client, "usr_inf_vlad")).status_code == 404
+
+
+def test_events_with_videos_or_accepted_offers_must_be_closed_instead(tmp_path):
+    client, _ = make(tmp_path)
+    submit(client, "usr_inf_andrei")  # the seeded event now has a paid video
+    blocked = client.delete(f"/campaigns/{EVENT}", headers=auth(client, "usr_brand_volt"))
+    assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "EVENT_HAS_ACTIVITY"
+    created = _new_event(client)
+    offer_id = client.post("/offers", headers=auth(client, "usr_brand_nordic"), json={
+        "campaignId": created["id"], "influencerId": "inf_vlad_tiktok", "offeredPayoutEur": 50, "message": "Hi"}).json()["id"]
+    client.post(f"/offers/{offer_id}/accept", headers=auth(client, "usr_inf_vlad"))
+    assert client.delete(f"/campaigns/{created['id']}", headers=auth(client, "usr_brand_nordic")).status_code == 409
+
+
+def test_only_the_owner_can_delete(tmp_path):
+    client, _ = make(tmp_path)
+    assert client.delete(f"/campaigns/{EVENT}", headers=auth(client, "usr_brand_nordic")).status_code == 403
+    assert client.delete(f"/campaigns/{EVENT}", headers=auth(client, "usr_inf_andrei")).status_code == 403
+    assert client.delete("/campaigns/cmp_missing", headers=auth(client, "usr_brand_volt")).status_code == 404
+
+
+def test_deleting_the_seeded_event_keeps_the_shared_demo_logo(tmp_path):
+    client, app = make(tmp_path)
+    demo = app.state.settings.uploads_dir / "demo"
+    demo.mkdir(parents=True)
+    (demo / "volt.png").write_bytes(b"x")  # the seeded event's logo is shared demo media
+    assert client.delete(f"/campaigns/{EVENT}", headers=auth(client, "usr_brand_volt")).status_code == 200
+    assert (demo / "volt.png").exists()

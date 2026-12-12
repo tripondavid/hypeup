@@ -1,47 +1,100 @@
 "use client";
 
-import { useEffect, useRef, useState, type RefObject } from "react";
+import "@fontsource/anton/latin-400.css";
+import { useEffect, useState } from "react";
+import { Dialog } from "./ui";
+import { EventPreview } from "./event-preview";
 import { useRouter } from "next/navigation";
-import { ArrowRight, Buildings, CaretRight, CheckCircle, Megaphone, Play, SealCheck, UserCircle, UsersThree } from "@phosphor-icons/react";
+import {
+  ArrowRight, ArrowUpRight, Buildings, Camera, InstagramLogo, CheckCircle, Asterisk,
+  ArrowsOutSimple, SealCheck, TiktokLogo, UsersThree, Wallet, FilmStrip, X, List,
+} from "@phosphor-icons/react";
 import type { AccountRole } from "@contracts/types";
 import { ACCOUNTS } from "@/lib/accounts";
 import { api, clerkEnabled, isMock, writeSession } from "@/lib/api";
+import { PLATFORM } from "@/lib/format";
 import { ClerkGate, ClerkRoleActions } from "./clerk-auth";
 import { useAction } from "@/lib/hooks";
 
-// Hero artwork, served from web/public.
-const heroImage = "/hero-background.png";
+const features = [
+  {
+    id: "creators", label: "Creator discovery", icon: UsersThree, image: "creators", role: "brands",
+    title: "Meet creators who already speak to your audience",
+    copy: "Describe your event and choose its tags. HypeUp suggests creators based on their interests, location and engagement.",
+    detail: "Compare follower counts and past videos for your brand. Send a personal offer to reserve part of your event budget.",
+  },
+  {
+    id: "studio", label: "Clip Studio", icon: FilmStrip, image: "concert", role: "brands",
+    title: "Turn a live set into vertical clips",
+    copy: "Upload a recording or connect a live feed. Find highlights, from a chorus drop to a crowd reaction.",
+    detail: "Choose highlights or moments where your sponsor appears. Edit the opening line and share a vertical cut with creators at your event.",
+  },
+  {
+    id: "checks", label: "Video checks", icon: SealCheck, image: "skate", role: "brands",
+    title: "Check each video against your brief",
+    copy: "Set rules for logo visibility, spoken phrases, hashtags and disclosure. Review the evidence behind each decision.",
+    detail: "See the frames and captions behind the results. If a check needs your judgment, review the video and the available budget before approving.",
+  },
+  {
+    id: "payouts", label: "Payouts", icon: Wallet, image: "wallet", role: "influencers",
+    title: "Know what you’ll earn before you accept",
+    copy: "See the brief, the fee and your estimated take-home pay together. Send your video when it’s ready.",
+    detail: "Track the checks, fix a rejected video without losing your caption and follow each payment back to the event and video in your wallet.",
+  },
+];
 
-// Settings for the liquid glass panel behind the title (@ybouane/liquidglass).
-const titleGlass = {
-  refraction: 1,
-  chromAberration: 0.14,
-  edgeHighlight: 0.35,
-  specular: 1,
-  fresnel: 1.2,
-  blurAmount: 0.18,
-  cornerRadius: 40,
-  zRadius: 36,
-  saturation: 0.6,
-  brightness: -0.1,
-  tintStrength: 0.35,
-  shadowOpacity: 0.3,
-  shadowSpread: 22,
-  shadowOffsetY: 8,
-};
+function Features() {
+  const [picked, setPicked] = useState<typeof features[number]>();
+  return <section className="feature-section" id="how-it-works" aria-labelledby="features-title">
+    <div className="section-lead"><h2 id="features-title">How it works<span>.</span></h2>
+      <p>Find your people, turn footage into clips and follow every video from the brief to the payout.</p></div>
+    <div className="feature-grid">{features.map(({ id, label, icon: Icon, image, title }, i) =>
+      <article key={id} id={id} className={`feature feature-${id}`}>
+        <div className="feature-label"><Icon size={20} weight="duotone" aria-hidden />{label}</div>
+        <h3><button aria-haspopup="dialog" onClick={() => setPicked(features[i])}>{title}
+          <span><ArrowsOutSimple size={19} weight="bold" aria-hidden /></span>
+        </button></h3>
+        <div className="feature-scene" aria-hidden>
+          <img loading="lazy" src={`/feature-${image}.webp`} alt="" />
+          {id === "creators" && <div className="feature-note">
+            <UsersThree size={22} />Creator interests<strong>Music · Festivals · Nightlife</strong>
+          </div>}
+          {id === "studio" && <div className="feature-timeline"><FilmStrip size={18} />00:12
+            <div>{Array.from({ length: 44 }, (_, n) => <i key={n} style={{ height: 4 + (n * n * 13) % 23 }} />)}</div>9:16</div>}
+          {id === "checks" && <div className="feature-note"><CheckCircle weight="fill" size={23} />Caption checked<strong>#skatepark &nbsp; #ad</strong></div>}
+          {id === "payouts" && <div className="feature-note"><Wallet size={22} />Example payout<strong>€108 take-home</strong><small>€120 offer − €12 fee</small></div>}
+        </div>
+      </article>)}</div>
+    {picked && <Dialog title={picked.title} onClose={() => setPicked(undefined)}>
+      <img className="feature-detail" src={`/feature-${picked.image}.webp`} alt="" />
+      <p>{picked.copy}</p><p>{picked.detail}</p>
+      <div className="row"><a className="button primary" href={"#" + picked.role} onClick={() => setPicked(undefined)}>
+        {picked.role === "brands" ? "Try as a brand" : "Try as a creator"} <ArrowRight size={16} aria-hidden />
+      </a><button className="button" onClick={() => setPicked(undefined)}>Close</button></div>
+    </Dialog>}
+  </section>;
+}
 
-function reveal(target: RefObject<HTMLElement | null>) {
-  // An instant jump: the glass re-captures the hero as it moves, which can cancel a smooth scroll midway.
-  target.current?.focus({ preventScroll: true });
-  target.current?.scrollIntoView({ block: "start" });
+function LandingNav() {
+  const [menu, setMenu] = useState(false);
+  return <header className="landing-nav" onKeyDown={event => { if (event.key === "Escape") setMenu(false); }}>
+    <a href="#main"><img className="landing-logo" src="/logo.png" alt="HypeUp" width={430} height={144} /></a>
+    <nav aria-label="Landing" className={menu ? "is-open" : ""} onClick={() => setMenu(false)}>
+      <a href="#how-it-works">How it works</a>
+      <a href="#preview">Try the tools</a>
+      <a href="#brands">For brands</a>
+      <a href="#influencers">For creators</a>
+    </nav>
+    <div className="landing-links">
+      <a className="button primary" href="#accounts">Launch demo <ArrowUpRight weight="bold" size={18} aria-hidden /></a>
+      <button aria-expanded={menu} aria-label="Navigation" onClick={() => setMenu(!menu)}>{menu ? <X size={21} /> : <List size={21} />}</button>
+    </div>
+  </header>;
 }
 
 export function Landing() {
-  const roles = useRef<HTMLElement>(null);
-  const steps = useRef<HTMLElement>(null);
   const router = useRouter();
   const { busy, message, run } = useAction();
-  useEffect(() => { if (window.location.hash === "#accounts") reveal(roles); }, []);
   // One-click demo accounts only locally (or offline); a public site with Clerk uses real sign-in only.
   // Without Clerk configured they stay, or nobody could sign in.
   const [demo, setDemo] = useState(isMock || !clerkEnabled);
@@ -51,96 +104,67 @@ export function Landing() {
     writeSession(await api.login(userId));
     router.push(role === "BRAND" ? "/brand" : "/influencer");
   });
-  const accounts = (role: AccountRole) => <>
-    {clerkEnabled && <ClerkRoleActions role={role} />}
-    {demo && <div className="role-accounts">
-      {ACCOUNTS.filter(account => account.role === role).map((account, i) => <button key={account.userId} type="button" disabled={busy}
-        className={i || clerkEnabled ? "button" : "button primary"} onClick={() => signIn(account.userId, role)}>Continue as {account.name}<small>{clerkEnabled ? "Demo account" : account.detail}</small></button>)}
-    </div>}
-  </>;
+
+  function accounts(role: AccountRole) {
+    return <>
+      {clerkEnabled && <ClerkRoleActions role={role} />}
+      {demo && <div className="role-accounts">
+      {ACCOUNTS.filter(account => account.role === role).map(account => {
+        const Platform = account.platform === "TIKTOK" ? TiktokLogo : InstagramLogo;
+        return <button key={account.userId} type="button" disabled={busy}
+          onClick={() => signIn(account.userId, role)}>
+          {role === "BRAND" ? <img src="/demo/volt.png" alt="" /> : <Platform size={23} aria-hidden />}
+          <span>Continue as {account.name}<small>{account.detail}{account.platform && ` · ${PLATFORM[account.platform]}`}</small></span>
+          <ArrowRight size={19} aria-hidden />
+        </button>;
+      })}
+      </div>}
+    </>;
+  }
 
   return <div className="landing">
-    <header className="landing-nav">
-      <img className="landing-logo" src="/logo.png" alt="HypeUp" width={430} height={144} />
-      <nav aria-label="Landing">
-        <button type="button" onClick={() => reveal(steps)}>How it works</button>
-        <button type="button" onClick={() => reveal(roles)}>Influencers</button>
-        <button type="button" onClick={() => reveal(roles)}>Brands</button>
-      </nav>
-      <button type="button" className="button primary" onClick={() => reveal(roles)}>Get Started</button>
-    </header>
+    <LandingNav />
     <main id="main" tabIndex={-1}>
-      <Hero onStart={() => reveal(roles)} onTour={() => reveal(steps)} steps={steps} />
-      <section className="role-section" ref={roles} tabIndex={-1} aria-labelledby="role-title">
-        <h2 id="role-title">How will you use HypeUp?</h2>
+      <section className="landing-hero">
+        <div className="hero-art" aria-hidden><img src="/creator-stage.webp" alt="" fetchPriority="high" /></div>
+        <div className="hero-copy">
+          <h1>Your event.<br /><span>Their POV.<svg aria-hidden viewBox="0 0 530 46" preserveAspectRatio="none">
+            <path d="M5 32 Q212 -4 519 11 Q365 13 154 36 Q283 14 504 18" />
+          </svg></span></h1>
+          <p>Connect with creators at your event. Set the brief, check their videos and pay for the ones that pass.</p>
+          <div className="hero-actions">
+            <a className="button primary" href="#brands">I’m a brand <ArrowUpRight weight="bold" size={20} aria-hidden /></a>
+            <a className="button" href="#influencers">I’m a creator <ArrowUpRight weight="bold" size={20} aria-hidden /></a>
+          </div>
+        </div>
+      </section>
+      <nav className="feature-links" aria-label="Explore features">
+        {features.map(({ id, label }) => <a key={id} href={"#" + id}><Asterisk weight="bold" aria-hidden />{label}</a>)}
+        <a href="#preview"><Asterisk weight="bold" aria-hidden />Payout calculator</a>
+      </nav>
+      <Features />
+      <section className="preview-section" aria-labelledby="dashboard-heading">
+        <div className="section-lead"><h2 id="dashboard-heading">Try the tools<span>.</span></h2>
+          <p>Estimate a creator’s take-home pay or check a caption against a sample brief.</p></div>
+        <EventPreview />
+      </section>
+      <section id="accounts" className="role-section" tabIndex={-1} aria-labelledby="role-title">
+        <h2 id="role-title">Choose your side<span>.</span></h2>
         <div className="role-cards">
-          <div className="role-card">
-            <span className="role-symbol"><Buildings size={28} aria-hidden /></span>
-            <h3>I’m with a brand</h3>
-            <p>Create an event, invite influencers, and pay only for videos that follow your rules.</p>
+          <section className="role-card" id="brands" tabIndex={-1}>
+            <h3><Buildings size={26} aria-hidden />I’m with a brand</h3>
+            <p>Create an event, invite creators and review videos.</p>
             {accounts("BRAND")}
-          </div>
-          <div className="role-card">
-            <span className="role-symbol"><UserCircle size={28} aria-hidden /></span>
-            <h3>I’m an influencer</h3>
-            <p>Pick an event, send your video, and get paid when it passes.</p>
+          </section>
+          <section className="role-card" id="influencers" tabIndex={-1}>
+            <h3><Camera size={26} aria-hidden />I’m an influencer</h3>
+            <p>Find an event, send a video and track your earnings.</p>
             {accounts("INFLUENCER")}
-          </div>
+          </section>
         </div>
         {clerkEnabled && <ClerkGate />}
         {message && <p className="error" role="alert">{message}</p>}
       </section>
     </main>
   </div>;
-}
-
-function Hero({ onStart, onTour, steps }: { onStart: () => void; onTour: () => void; steps: RefObject<HTMLElement | null> }) {
-  const hero = useRef<HTMLElement>(null);
-  const glass = useRef<HTMLDivElement>(null);
-  const [image, setImage] = useState<"loading" | "ready" | "missing">("loading");
-  const [live, setLive] = useState(false);
-
-  // The library snapshots the hero image once and refracts it in WebGL, so scrolling stays cheap.
-  useEffect(() => {
-    const root = hero.current;
-    const panel = glass.current;
-    if (image !== "ready" || !root || !panel) return;
-    let cancelled = false;
-    let instance: { destroy(): void } | undefined;
-    import("@ybouane/liquidglass").then(({ LiquidGlass }) => {
-      if (cancelled) return;
-      return LiquidGlass.init({ root, glassElements: [panel], defaults: titleGlass }).then(glassInstance => {
-        if (cancelled) { glassInstance.destroy(); return; }
-        instance = glassInstance;
-        root.style.removeProperty("user-select");
-        root.style.removeProperty("-webkit-user-select");
-        setLive(true);
-      });
-    }).catch(() => undefined);
-    return () => { cancelled = true; instance?.destroy(); setLive(false); };
-  }, [image]);
-
-  return <section className="landing-hero" ref={hero}>
-    {image !== "missing" && <img className="hero-image" src={heroImage} alt="" aria-hidden="true" draggable={false}
-      // The image may finish (or fail) before React attaches its handlers.
-      ref={element => { if (element?.complete && image === "loading") setImage(element.naturalWidth ? "ready" : "missing"); }}
-      onLoad={() => setImage("ready")} onError={() => setImage("missing")} />}
-    <div className={live ? "hero-glass live" : "hero-glass"} ref={glass}>
-      <span className="hero-glass-tint" aria-hidden="true" />
-      <h1 className="hero-title"><span>Where brands and</span> <span>creators meet momentum.</span></h1>
-    </div>
-    <p className="hero-lede">Find the right creators for your event, <strong>check every video</strong>, and pay only for <strong>the ones that follow your rules</strong>.</p>
-    {/* Sits below the hands in the artwork. */}
-    <div className="hero-actions">
-      <button type="button" className="button primary" onClick={onStart}>Get Started <ArrowRight size={17} aria-hidden /></button>
-      <button type="button" className="button" onClick={onTour}><Play size={14} weight="fill" aria-hidden /> See how it works</button>
-    </div>
-    <section className="momentum-steps" ref={steps} tabIndex={-1} aria-label="How HypeUp works">
-      <div className="momentum-step"><span><Megaphone size={19} aria-hidden /></span><div><h2>Event published</h2><p>Rules and budget are set</p></div></div>
-      <CaretRight className="momentum-arrow" size={18} aria-hidden />
-      <div className="momentum-step"><span><UsersThree size={19} aria-hidden /></span><div><h2>Creator matched</h2><p>Same audience, same city</p></div></div>
-      <CaretRight className="momentum-arrow" size={18} aria-hidden />
-      <div className="momentum-step"><span><SealCheck size={19} aria-hidden /></span><div><h2>Video verified <CheckCircle className="momentum-check" size={16} weight="fill" aria-hidden /></h2><p>The creator gets paid</p></div></div>
-    </section>
-  </section>;
 }

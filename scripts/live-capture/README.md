@@ -34,3 +34,5 @@ python scripts/live-capture/live_to_event.py --rehearse uploads/demo/festival-fi
 [2026-12-12 14:48] [@dorianpop1512@gmail.com] **Clip when someone says** a phrase in Romanian: `phrase.py` transcribes each part with Deepgram (paid call), finds the phrase even with small transcript mistakes or missing diacritics, and clips the 10 s around it.
 
 [2026-12-12 14:48] [@dorianpop1512@gmail.com] Tested with the real api and ai-worker (`MOCK_AI=true`) and a generated Romanian voice: the phrase was said 3 times and gave 3 clips, about 40 s after the moment. Not tested yet: a real TikTok Live (L1, L3), a real voice over loud music.
+
+[2026-12-12 15:26] [@dorianpop1512@gmail.com] A live can look for three things, alone or together: Cristian's **Highlights**, his **Sponsor** mode (the event's logo is on screen) and a phrase. In the script: `--modes HIGHLIGHTS,SPONSOR` and `--phrase "..."`. Every 30 s part is uploaded once and sent to `/footage/{id}/clips` once per mode. With `MOCK_AI=true` the worker pretends to see the logo in one moment of every part; real logo detection needs `MOCK_AI=false` (paid Gemini calls).
