@@ -85,6 +85,8 @@ With `METRICS_SOURCE=tiktok`, the views rule reads the post's real views through
 
 > [2026-12-12 16:54] [@david] Built in the fork: brands and influencers create accounts and sign in with Clerk (email + password; Google and TikTok can be switched on in Clerk). One-click demo accounts stay for localhost and offline mode only, once Clerk is configured.
 
+**Live** [2026-12-12 17:24] [@david]: Clerk development instance `equipped-spaniel-2324` on `https://hypeup-woad.vercel.app` (keys in Vercel); Railway backend has `CLERK_PUBLISHABLE_KEY` and `DEMO_LOGIN=false` (`/auth/config` → `{"clerk": true, "demoLogin": false}`; demo logins and forged tokens refused). Clerk Core 3 note: use `<Show when="signed-in|signed-out">`; `<SignedIn>`/`<SignedOut>` throw at build time.
+
 **How it works.** The web app shows Clerk's sign-up / sign-in windows. After the first sign-in the person picks brand or influencer once (or it's taken from the card they signed up from), and the api creates their HypeUp account (`POST /auth/onboard`); influencers start with an empty profile (handle and numbers from connecting TikTok, tags from HypeUp). Every api call carries Clerk's short-lived session token; the api checks it against Clerk's public keys (no Clerk secret on the backend). `GET /auth/config` says what's available.
 
 **Setup (account owner):** create a free Clerk application (Hobby, no card) with **Email + password** on; optionally Google and TikTok (TikTok needs our TikTok app's key and secret). Then:
