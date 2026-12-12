@@ -177,7 +177,8 @@ def test_clips_from_worker_and_hook_edit(tmp_path, monkeypatch):
     footage_id = upload_footage(client).json()["id"]
     clips = client.post(f"/footage/{footage_id}/clips", headers=auth(client, "usr_brand_volt"), json={"mode": "SPONSOR"}).json()
     sent = calls[0][1]
-    assert calls[0][0] == "clips" and sent["brandName"] == "VOLT" and sent["sponsorLogoPath"].endswith("demo/volt.png")
+    assert calls[0][0] == "clips" and sent["brandName"] == "VOLT"
+    assert sent["sponsorLogoPath"] == str(app.state.settings.uploads_dir / "demo" / "volt.png")
     assert clips[0]["clipUrl"] == "/media/clips/w1.mp4" and clips[0]["reframe"] == "LOGO_AWARE_CROP"
     assert clips[0]["id"] == "w1"  # kept, so the worker's re-render finds its clean cut
     again = client.post(f"/footage/{footage_id}/clips", headers=auth(client, "usr_brand_volt"), json={"mode": "SPONSOR"}).json()
@@ -208,6 +209,22 @@ def test_event_lists_all_its_recordings(app_client):
     assert sources == {first["id"], second["id"]}
     assert client.get(f"/campaigns/{EVENT}/footage", headers=auth(client, "usr_brand_nordic")).status_code == 403
     assert client.get(f"/campaigns/{EVENT}/footage", headers=auth(client, "usr_inf_andrei")).status_code == 403
+
+
+def test_clip_deletion_only_removes_the_selected_clip(app_client):
+    client, app = app_client
+    owner = auth(client, "usr_brand_volt")
+    footage_id = upload_footage(client).json()["id"]
+    put_demo_clips(app)
+    clips = client.post(f"/footage/{footage_id}/clips", headers=owner, json={"mode": "HIGHLIGHTS"}).json()
+    url = f"/clips/{clips[0]['id']}"
+    assert client.delete(url, headers=auth(client, "usr_brand_nordic")).status_code == 403
+    assert client.delete(url, headers=auth(client, "usr_inf_andrei")).status_code == 403
+    assert client.delete(url, headers=owner).status_code == 204
+    assert client.delete(url, headers=owner).status_code == 404
+    remaining = client.get(f"/campaigns/{EVENT}/clips", headers=owner).json()
+    assert [clip["id"] for clip in remaining] == [clip["id"] for clip in clips[1:]]
+    assert client.get(f"/campaigns/{EVENT}/footage", headers=owner).json()[0]["id"] == footage_id
 
 
 def test_clips_say_which_phrase_they_were_cut_for(app_client):

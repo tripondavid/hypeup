@@ -1,22 +1,26 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Broadcast, DownloadSimple, FilmStrip, Play, UploadSimple } from "@phosphor-icons/react";
+import { Broadcast, DownloadSimple, FilmStrip, Trash, UploadSimple } from "@phosphor-icons/react";
 import type { Campaign, ClipMode, EventClip } from "@contracts/types";
 import { api, isMock, serverUrl } from "@/lib/api";
 import { clock, day, REASON } from "@/lib/format";
 import { useAction, useLoad } from "@/lib/hooks";
-import { tiktokLive } from "@/lib/live";
+import { isActive, tiktokLive, useCamera, type Wanted } from "@/lib/live";
 import { clipVideo, dismiss, useJobs, type Job } from "@/lib/processing";
 import { LivePanel } from "./live";
-import { Badge, VideoPicker, Waiting } from "./ui";
+import { Badge, Dialog, VideoPicker, Waiting } from "./ui";
 
-/** Newest footage first, so clips from a running live land on top. Clips of one video keep their ranking. */
+/** Newest footage first, with clips in their original order within each batch. */
 function newestFirst(clips: EventClip[]) {
   const batches = new Map<string, EventClip[]>();
-  for (const clip of clips) batches.set(clip.footageId, [...batches.get(clip.footageId) ?? [], clip]);
+  for (const clip of clips) {
+    const batch = batches.get(clip.footageId);
+    if (batch) batch.push(clip);
+    else batches.set(clip.footageId, [clip]);
+  }
   return [...batches.values()].reverse().flat();
 }
 
@@ -41,20 +45,49 @@ export function ClipStudio({ selected }: { selected?: string }) {
 }
 
 export function ClipsTab({ event, standalone }: { event: Campaign; standalone?: boolean }) {
-  const { data: clips, error, reload } = useLoad(() => api.clips(event.id), event.id, 3000);
+  const { data: clips, error, reload, update } = useLoad(() => api.clips(event.id), event.id, 3000);
   const [footage, setFootage] = useState<File>();
   const [mode, setMode] = useState<ClipMode>("HIGHLIGHTS");
   const [source, setSource] = useState<"live" | "upload" | null>(null);
+  const [connectingTikTok, setConnectingTikTok] = useState(false);
   const { data: tiktok, reload: reloadLive } = useLoad(() => isMock ? Promise.resolve(null) : tiktokLive.status(event.id), event.id, isMock ? 0 : 2000);
+  const showSavedClips = useCallback((saved: EventClip[]) => {
+    const batch = saved[0];
+    if (!batch) return;
+    update(current => [
+      ...(current ?? []).filter(clip => clip.footageId !== batch.footageId || clip.mode !== batch.mode),
+      ...saved,
+    ]);
+  }, [update]);
+  const camera = useCamera(event.id, showSavedClips);
+  const liveActive = connectingTikTok || isActive(tiktok) || isActive(camera.status);
   const own = useJobs().filter(job => job.event === event.id);
   const jobs: Job[] = tiktok?.processing ? [...own, { id: 0, event: event.id, name: `TikTok Live, ${tiktok.processing}`, step: "Finding clips in it…" }] : own;
   const working = jobs.filter(job => !job.result).length;
-  // A card that goes away makes room for its clips, so fetch them right then.
-  useEffect(() => { reload(); }, [working, reload]);
+  const ready = newestFirst(clips ?? []);
+  const clipsFromLive = (tiktok?.clips ?? 0) + (tiktok?.samples ?? 0) + (camera.status?.clips ?? 0) + (camera.status?.samples ?? 0);
+  // A live can publish clips while another part or mode is still processing.
+  useEffect(() => { reload(); }, [working, liveActive, clipsFromLive, reload]);
+
+  async function removeClip(id: string) {
+    await api.deleteClip(id);
+    await reload();
+  }
+
+  async function connectTikTok(link: string, wanted: Wanted) {
+    setConnectingTikTok(true);
+    try {
+      await tiktokLive.start(event.id, link, wanted);
+      await reloadLive();
+    } finally {
+      setConnectingTikTok(false);
+    }
+  }
+
   function submit(change: FormEvent<HTMLFormElement>) {
     change.preventDefault();
     if (!footage) return;
-    clipVideo(event.id, footage, mode);
+    void clipVideo(event.id, footage, mode, showSavedClips);
     change.currentTarget.reset();
     setFootage(undefined);
     setSource(null);
@@ -69,7 +102,8 @@ export function ClipsTab({ event, standalone }: { event: Campaign; standalone?: 
           onClick={() => setSource(source === "upload" ? null : "upload")}><UploadSimple size={19} aria-hidden /> Upload recording</button>
       </div>
     </header>
-    {event.status === "OPEN" && <LivePanel expanded={source === "live"} event={event} tiktok={tiktok} reload={reloadLive} processing={working > 0} />}
+    {(event.status === "OPEN" || liveActive) && <LivePanel expanded={source === "live"} event={event} camera={camera}
+      tiktok={tiktok} onConnect={connectTikTok} reload={reloadLive} processing={working > 0} />}
     <form className="panel stack" hidden={source !== "upload"} onSubmit={submit}>
       <h2>Make clips from event footage</h2>
       <VideoPicker label="Event recording" hint="MP4" file={footage} onPick={setFootage} />
@@ -82,10 +116,12 @@ export function ClipsTab({ event, standalone }: { event: Campaign; standalone?: 
         {isMock && <span className="muted">Demo: clips always come from the sample festival video.</span>}
       </div>
     </form>
-    {jobs.map(job => <JobCard key={job.id} job={job} />)}
-    {!clips ? <Waiting error={error} retry={reload} /> : clips.length
-      ? <ClipLibrary clips={newestFirst(clips)} onChange={reload} />
-      : !jobs.length && !source && <div className="studio-start">
+    {!clips && !jobs.length && <Waiting error={error} retry={reload} />}
+    {!!(jobs.length || ready.length) && <section className="clips" aria-label="Event clips">
+      {jobs.map(job => <JobCard key={job.id} job={job} />)}
+      {ready.map(clip => <ClipCard key={clip.id} clip={clip} editable onChange={reload} onDelete={removeClip} />)}
+    </section>}
+    {clips && !ready.length && !liveActive && !jobs.length && !source && <div className="studio-start">
         <h3>Cut your first highlight</h3>
         <p>Upload an MP4 or try the sample festival video to create vertical clips.</p>
         <button className="button" onClick={() => setSource("upload")}>Choose footage</button>
@@ -93,26 +129,10 @@ export function ClipsTab({ event, standalone }: { event: Campaign; standalone?: 
   </div>;
 }
 
-function ClipLibrary({ clips, onChange }: { clips: EventClip[]; onChange: () => void }) {
-  const [selected, setSelected] = useState(clips[0].id);
-  const current = clips.find(clip => clip.id === selected) ?? clips[0];
-  return <div className="clip-library">
-    <section className="playlist">
-      <h3>Event clips <span>{clips.length}</span></h3>
-      <div>{clips.map(clip => <button key={clip.id} aria-pressed={clip === current} onClick={() => setSelected(clip.id)}>
-        <Play size={18} weight={clip === current ? "fill" : "regular"} aria-hidden />
-        <span>{clip.title}<small>{clock(clip.startSec)}–{clock(clip.endSec)} · {cutFor(clip)}</small></span>
-      </button>)}</div>
-    </section>
-    {/* Keep draft text when switching clips, but mount just one player. */}
-    {clips.map(clip => <ClipCard key={clip.id} clip={clip} active={clip === current} editable onChange={onChange} />)}
-  </div>;
-}
-
 /** Holds the place of clips that are still being made. */
 function JobCard({ job: { id, name, step, result } }: { job: Job }) {
-  return <article className="panel studio-job">
-    <div>{result ? <p role={result.failed ? "alert" : "status"}>{result.text}</p>
+  return <article className="panel clip">
+    <div className="clip-stage working">{result ? <p role={result.failed ? "alert" : "status"}>{result.text}</p>
       : <p role="status"><span className="spinner" aria-hidden />{step}</p>}</div>
     <div className="stack tight">
       <div className="row"><Badge tone={!result ? "busy" : result.failed ? "bad" : "muted"}>{!result ? "Processing" : result.failed ? "Didn’t work" : "No clips"}</Badge></div>
@@ -131,14 +151,14 @@ function cutFor(clip: EventClip) {
 /** Titles the ai-worker gives when no AI has looked at the clip. Its reason is then only a placeholder. */
 const UNTAGGED = / at \d+:\d\d$/;
 
-export function ClipCard({ clip, active = true, editable = false, onChange }: {
-  clip: EventClip; active?: boolean; editable?: boolean; onChange?: () => void;
+export function ClipCard({ clip, editable = false, onChange, onDelete }: {
+  clip: EventClip; editable?: boolean; onChange?: () => void; onDelete?: (id: string) => Promise<void>;
 }) {
   const [hook, setHook] = useState<string>();
   const [showHook, setShowHook] = useState(true);
   const [writing, setWriting] = useState(false);
-  const { busy, message, run } = useAction();
-  if (!active) return null;
+  const [deleting, setDeleting] = useState(false);
+  const { busy, message, run, clear } = useAction();
   const text = hook ?? clip.hookText ?? "";
   const changed = text.trim() !== (clip.hookText ?? "");
 
@@ -172,7 +192,30 @@ export function ClipCard({ clip, active = true, editable = false, onChange }: {
           {changed && <button className="button" disabled={busy}>{busy ? "Rendering…" : "Save"}</button>}
           {message && <p className="error" role="alert">{message}</p>}
         </form>)}
-      <a className="button primary" href={serverUrl(clip.clipUrl)} download><DownloadSimple size={18} aria-hidden />Download</a>
+      <div className="row clip-actions">
+        <a className="button primary" href={serverUrl(clip.clipUrl)} download><DownloadSimple size={18} aria-hidden />Download</a>
+        {onDelete && <button type="button" className="button delete-clip" disabled={busy} onClick={() => {
+          clear();
+          setDeleting(true);
+        }}><Trash size={17} aria-hidden /> Delete clip</button>}
+      </div>
     </div>
+    {deleting && onDelete && <Dialog title="Delete clip?" onClose={() => {
+      clear();
+      setDeleting(false);
+    }}>
+      <p>Remove “{clip.title}” from this event’s clips?</p>
+      {message && <p className="error" role="alert">{message}</p>}
+      <div className="row">
+        <button type="button" className="button" disabled={busy} onClick={() => {
+          clear();
+          setDeleting(false);
+        }}>Cancel</button>
+        <button type="button" className="button delete-clip" disabled={busy} onClick={() => run(async () => {
+          await onDelete(clip.id);
+          setDeleting(false);
+        })}>{busy ? "Deleting…" : "Delete clip"}</button>
+      </div>
+    </Dialog>}
   </article>;
 }

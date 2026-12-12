@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ClipMode } from "@contracts/types";
+import type { ClipMode, EventClip } from "@contracts/types";
 import { api, readSession } from "./api";
 import { ApiError, errorText } from "./errors";
 import { clock } from "./format";
@@ -21,11 +21,14 @@ export const isActive = (status?: LiveStatus | null) => !!status && ["connecting
 /** The web app's own route (app/live/route.ts), not the api. */
 async function call<T = LiveStatus | null>(method: string, path: string, query: Record<string, string>, body?: object | Blob): Promise<T> {
   const file = body instanceof Blob;
+  const signal = method === "GET" ? AbortSignal.timeout(10_000) : undefined;
   const response = await fetch(`${path}?${new URLSearchParams(query)}`, {
     method, headers: { Authorization: `Bearer ${readSession()?.token}`, ...(body && { "Content-Type": file ? "video/mp4" : "application/json" }) },
     body: file ? body : body && JSON.stringify(body),
+    ...(signal && { cache: "no-store", signal }),
   });
   const reply = await response.json().catch(() => null);
+  signal?.throwIfAborted();
   if (!response.ok) throw new ApiError(response.status, reply?.error?.code ?? "HTTP_ERROR", reply?.error?.message ?? "The recording couldn’t be reached. Try again.");
   return reply;
 }
@@ -49,7 +52,7 @@ function cameraProblem(error: unknown) {
 }
 
 /** Test source: films with this device's camera and microphone and sends 30 s parts, like the TikTok script does. */
-export function useCamera(event: string) {
+export function useCamera(event: string, onReady: (clips: EventClip[]) => void) {
   const [status, setStatus] = useState<LiveStatus | null>(null);
   const [stream, setStream] = useState<MediaStream | null>(null);
   const halt = useRef<() => void>(() => undefined);
@@ -85,6 +88,7 @@ export function useCamera(event: string) {
             const footage = await api.uploadFootage(event, new File([part], "camera.mp4", { type: "video/mp4" }));
             for (const mode of modes) {
               const made = await api.makeClips(footage.id, mode);
+              if (made.length) onReady(made);
               const ready = made.filter(clip => /^\/(media\/)?demo\//.test(clip.clipUrl)).length;
               update({ clips: clips += made.length - ready, samples: samples += ready });
             }
@@ -138,7 +142,7 @@ export function useCamera(event: string) {
       setStream(null);
       update({ state: "failed", problem: cameraProblem(error) });
     }
-  }, [event, update]);
+  }, [event, onReady, update]);
 
   const stop = useCallback(() => halt.current(), []);
   // Leaving the page turns the camera off.

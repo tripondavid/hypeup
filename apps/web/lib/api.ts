@@ -1,6 +1,6 @@
 import type {
-  BlindOffer, Campaign, CampaignRules, ClipMode, EventClip, Footage, AuditScorecard, Influencer, LedgerEntry,
-  SocialPlatform, Submission, SuggestedInfluencer, Tag, User,
+  BlindOffer, BrandAnalytics, Campaign, CampaignRules, ClipMode, EventClip, Footage, AuditScorecard, Influencer,
+  InfluencerAnalytics, LedgerEntry, SocialPlatform, Submission, SuggestedInfluencer, Tag, User,
 } from "@contracts/types";
 import { ApiError } from "./errors";
 import { MockApi } from "./mock";
@@ -18,6 +18,15 @@ export type TikTokConnection = {
 export type YouTubeConnection = {
   connected: boolean; channelId?: string; title?: string; handle?: string; avatarUrl?: string; subscribers?: number;
   views?: number; videoCount?: number; connectedAt?: string;
+};
+
+/** Analytics filters: a period of 7, 30 or 90 days (absent = all time) and one event (absent = all events). */
+export type AnalyticsFilter = { days?: 7 | 30 | 90; campaignId?: string };
+const query = (filter?: AnalyticsFilter) => {
+  const params = new URLSearchParams();
+  if (filter?.days) params.set("days", String(filter.days));
+  if (filter?.campaignId) params.set("campaignId", filter.campaignId);
+  return params.size ? `?${params}` : "";
 };
 
 /** Every screen talks to this. Routes: contracts/api.md. */
@@ -46,6 +55,10 @@ export interface Api {
   submissions(campaignId: string): Promise<Submission[]>;
   ledger(campaignId: string): Promise<LedgerEntry[]>;
   myLedger(): Promise<LedgerEntry[]>;
+  /** Influencer: every video they sent, to any event, newest first. */
+  mySubmissions(): Promise<Submission[]>;
+  brandAnalytics(filter?: AnalyticsFilter): Promise<BrandAnalytics>;
+  influencerAnalytics(filter?: AnalyticsFilter): Promise<InfluencerAnalytics>;
   uploadFootage(campaignId: string, video: File): Promise<Footage>;
   makeClips(footageId: string, mode: ClipMode): Promise<EventClip[]>;
   clips(campaignId: string): Promise<EventClip[]>;
@@ -59,6 +72,7 @@ export interface Api {
   youtubeDisconnect(): Promise<YouTubeConnection>;
   /** Clerk sign-up, once: brand or influencer. */
   onboard(input: { role: "BRAND" | "INFLUENCER"; displayName: string; email?: string }): Promise<{ user: User; influencer?: Influencer }>;
+  deleteClip(id: string): Promise<void>;
 }
 
 const BASE = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
@@ -84,12 +98,13 @@ export const writeSession = (session: Session) => sessionStorage.setItem(SESSION
 /** Files served by the api come back as /media/... paths. */
 export const serverUrl = (url: string) => url.startsWith("/media/") ? BASE + url : url;
 
-async function call<T>(method: string, path: string, body?: object | FormData): Promise<T> {
+async function call<T>(method: string, path: string, body?: object | FormData, options?: Pick<RequestInit, "cache" | "signal">): Promise<T> {
   const token = (await tokenProvider?.()) || readSession()?.token;
   const form = body instanceof FormData;
   let response: Response;
   try {
     response = await fetch(BASE + path, {
+      ...options,
       method,
       headers: { ...(token && { Authorization: `Bearer ${token}` }), ...(body && !form && { "Content-Type": "application/json" }) },
       body: form ? body : body && JSON.stringify(body),
@@ -98,6 +113,7 @@ async function call<T>(method: string, path: string, body?: object | FormData): 
     throw new ApiError(0, "OFFLINE", "Can’t reach the HypeUp server. Check that it’s running, then try again.");
   }
   const reply = await response.json().catch(() => null);
+  options?.signal?.throwIfAborted();
   if (!response.ok) {
     const error = reply?.error;
     throw new ApiError(response.status, error?.code ?? "HTTP_ERROR", error?.message ?? `The server answered with an error (${response.status}).`, error?.details);
@@ -141,9 +157,14 @@ const httpApi: Api = {
   submissions: key => call("GET", `/campaigns/${id(key)}/submissions`),
   ledger: key => call("GET", `/campaigns/${id(key)}/ledger`),
   myLedger: () => call("GET", "/influencers/me/ledger"),
+  mySubmissions: () => call("GET", "/influencers/me/submissions"),
+  brandAnalytics: filter => call("GET", "/brands/me/analytics" + query(filter)),
+  influencerAnalytics: filter => call("GET", "/influencers/me/analytics" + query(filter)),
   uploadFootage: (key, video) => call("POST", `/campaigns/${id(key)}/footage`, upload("video", video)),
   makeClips: async (key, mode) => (await call<EventClip[]>("POST", `/footage/${id(key)}/clips`, { mode })).filter(showsLogo),
-  clips: async key => (await call<EventClip[]>("GET", `/campaigns/${id(key)}/clips`)).filter(showsLogo),
+  clips: async key => (await call<EventClip[]>("GET", `/campaigns/${id(key)}/clips`, undefined, {
+    cache: "no-store", signal: AbortSignal.timeout(10_000),
+  })).filter(showsLogo),
   editClip: (key, change) => call("PATCH", `/clips/${id(key)}`, change),
   tiktokStatus: () => call("GET", "/oauth/tiktok/status"),
   tiktokStart: () => call("GET", "/oauth/tiktok/start"),
@@ -152,6 +173,7 @@ const httpApi: Api = {
   youtubeStart: () => call("GET", "/oauth/youtube/start"),
   youtubeDisconnect: () => call("DELETE", "/oauth/youtube"),
   onboard: input => call("POST", "/auth/onboard", input),
+  deleteClip: key => call("DELETE", `/clips/${id(key)}`),
 };
 
 export const api: Api = isMock ? new MockApi(() => readSession()?.token) : httpApi;

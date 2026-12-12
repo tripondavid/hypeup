@@ -8,7 +8,10 @@ export const count = (value: number) => new Intl.NumberFormat(locale, { notation
 export const percent = (ratio: number) => `${(ratio * 100).toFixed(1)}%`;
 export const day = (iso: string) => new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", year: "numeric" }).format(new Date(iso));
 export const moment = (iso: string) => new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
-export const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${(seconds % 60).toFixed(0).padStart(2, "0")}`;
+export const clock = (seconds: number) => {
+  const rounded = Math.round(seconds);
+  return `${Math.floor(rounded / 60)}:${String(rounded % 60).padStart(2, "0")}`;
+};
 export const cents = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
 
 export const PLATFORM: Record<SocialPlatform, string> = { TIKTOK: "TikTok", INSTAGRAM: "Instagram" };

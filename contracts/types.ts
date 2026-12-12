@@ -279,6 +279,82 @@ export interface LedgerEntry {
   createdAt: IsoDateTime;
 }
 
+export interface RejectionReason {
+  label: string; // the failed rule's label, e.g. "Brand mentions"
+  count: number; // rejected videos that failed it
+}
+
+// What an event achieved so far, for the brand (GET /campaigns/{id}/results). All from stored data.
+// Money: spent = RELEASE + FEE; held = still in the event; returned = REFUND. blockedEur = price of rejected videos,
+// i.e. money the rule checks kept from paying. Views and EMV come from paid videos' scorecards (cached metrics in the demo).
+export interface EventResults {
+  campaignId?: string; // omitted in BrandAnalytics.totals (all the brand's events)
+  title?: string; // the event's title; omitted in totals
+  videosReceived: number;
+  videosPaid: number;
+  videosRejected: number;
+  videosWaiting: number; // checking, waiting for views or review, or passed but not paid yet
+  creators: number; // different influencers who sent at least one video
+  budgetEur: Eur; // starting budget plus top-ups
+  spentEur: Eur;
+  heldEur: Eur;
+  returnedEur: Eur;
+  costPerPaidVideoEur?: Eur; // omitted until a video is paid
+  blockedEur: Eur;
+  topRejectionReasons: RejectionReason[]; // most common first, at most 3
+  avgCheckSec?: number; // omitted before the first check
+  views?: number; // paid videos with known views; omitted when none are known
+  emvEur: Eur; // earned media value of paid videos
+  emvPerEuroSpent?: number; // emvEur / spentEur; omitted until something is spent and views are known
+  costPer1000ViewsEur?: Eur;
+  recordings: number;
+  clips: number;
+}
+
+// The brand's Analytics page (GET /brands/me/analytics): totals over all its events, then one row per event.
+// One day on the Analytics charts. Video counts are by the day the video was sent, with its current outcome.
+export interface TimelinePoint {
+  date: string; // YYYY-MM-DD (UTC)
+  videos: number; // received (brand) or sent (influencer) that day
+  paid: number;
+  rejected: number;
+  waiting: number;
+  amountEur: Eur; // brand: spent that day; influencer: earned that day (net)
+}
+
+// Filters (query): days = 7 | 30 | 90 (absent = all time) and campaignId. Budget, held and returned stay current amounts.
+export interface BrandAnalytics {
+  totals: EventResults;
+  events: EventResults[]; // newest event first
+  timeline: TimelinePoint[]; // one point per day, oldest first
+}
+
+export interface InfluencerEventAnalytics {
+  campaignId: string;
+  title: string;
+  videosSent: number;
+  videosPaid: number;
+  videosRejected: number;
+  earnedEur: Eur; // net, after the platform fee
+}
+
+// The influencer's Analytics page (GET /influencers/me/analytics). From stored data only.
+export interface InfluencerAnalytics {
+  earnedEur: Eur; // net of fee
+  videosSent: number;
+  videosPaid: number;
+  videosRejected: number;
+  videosWaiting: number; // checking, waiting for views or review, or passed but not paid yet
+  videosAwaitingBudget: number; // passed; paid when the brand adds budget
+  passRatePct?: number; // passed / (passed + rejected), 0..100; omitted before any decision
+  avgEarnedPerPaidVideoEur?: Eur;
+  topRejectionReasons: RejectionReason[]; // what to fix, most common first, at most 3
+  views?: number; // paid videos with known views
+  emvEur: Eur;
+  events: InfluencerEventAnalytics[]; // most recent video first
+  timeline: TimelinePoint[]; // one point per day, oldest first (same days/campaignId filters)
+}
+
 // Pillar III suggestion results (see api.md).
 export interface SuggestedInfluencer {
   influencer: Influencer;

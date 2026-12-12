@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
 from pydantic import BaseModel, Field, ValidationError
 
 from contracts.schemas import AspectRatio, ClipMode, EventClip, Footage, User
@@ -122,6 +122,17 @@ def list_clips(campaign_id: str, _: User = Depends(current_user), store: Store =
     if store.get_campaign(campaign_id) is None:
         raise not_found("Event")
     return store.campaign_clips(campaign_id)
+
+
+@router.delete("/clips/{clip_id}", status_code=204)
+def remove_clip(clip_id: str, user: User = Depends(brand_user), store: Store = Depends(get_store)) -> Response:
+    clip = store.get_clip(clip_id)
+    if clip is None:
+        raise not_found("Clip")
+    owned_campaign(store, clip.campaignId, user)
+    if not store.delete_clip(clip.id, clip.campaignId):
+        raise not_found("Clip")
+    return Response(status_code=204)
 
 
 @router.patch("/clips/{clip_id}", response_model=EventClip, response_model_exclude_none=True)

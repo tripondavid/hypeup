@@ -5,4 +5,6 @@ export const ACCOUNTS: { userId: string; role: AccountRole; name: string; detail
   { userId: "usr_brand_volt", role: "BRAND", name: "VOLT Energy", detail: "Demo brand" },
   { userId: "usr_inf_andrei", role: "INFLUENCER", name: "Andrei", detail: "@andrei.vibes", platform: "TIKTOK" },
   { userId: "usr_inf_ioana", role: "INFLUENCER", name: "Ioana", detail: "@ioana.on.tour", platform: "INSTAGRAM" },
+  { userId: "usr_inf_maria", role: "INFLUENCER", name: "Maria", detail: "@maria.eats", platform: "TIKTOK" },
+  { userId: "usr_inf_radu", role: "INFLUENCER", name: "Radu", detail: "@radu.lens", platform: "INSTAGRAM" },
 ];

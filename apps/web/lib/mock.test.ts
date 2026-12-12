@@ -12,7 +12,10 @@ function demo() {
   const api = new MockApi(() => state.user, () => ({
     getItem: key => saved.get(key) ?? null, setItem: (key, value) => { saved.set(key, value); }, removeItem: key => { saved.delete(key); },
   }), () => state.now, async () => {});
-  return { api, as: (user: string) => { state.user = `usr_inf_${user}`; }, pass: (ms: number) => { state.now += ms; } };
+  return {
+    api, as: (user: string) => { state.user = `usr_inf_${user}`; }, pass: (ms: number) => { state.now += ms; },
+    asBrand: () => { state.user = "usr_brand_volt"; },
+  };
 }
 const file = new File(["x"], "x.mp4");
 const rules: CampaignRules = {
@@ -154,4 +157,27 @@ test("review checks the queue, unreserved budget, creator limits and reserved of
   const reserved = { ...video, offerId: offer.id };
   assert.equal(approval(held, reserved, [paid], offer).price, 120);
   assert.equal(approval(held, reserved, [paid], { ...offer, videosPaid: 2 }).price, undefined);
+});
+
+test("analytics add up for the brand and the influencer, offline too", async () => {
+  const { api, as, asBrand, pass } = demo();
+  const before = await api.brandAnalytics();
+  const { id } = await api.createCampaign(file, event);
+  as("andrei");
+  const sent = await api.submit(file, { campaignId: id, platform: "TIKTOK", caption: "Go #volt #ad" });
+  pass(7000);
+  assert.equal((await api.submission(sent.id)).payoutStatus, "PAID");
+  assert.equal((await api.mySubmissions())[0].id, sent.id);
+  const mine = await api.influencerAnalytics();
+  assert.equal(mine.events.find(row => row.campaignId === id)?.earnedEur, 90);
+  asBrand();
+  const after = await api.brandAnalytics();
+  assert.equal(after.events.length, before.events.length + 1);
+  const row = after.events.find(item => item.campaignId === id);
+  assert.deepEqual([row?.videosPaid, row?.spentEur, row?.heldEur, row?.costPerPaidVideoEur], [1, 100, 200, 100]);
+  assert.equal(after.totals.campaignId, undefined);
+  assert.equal(after.totals.videosReceived, after.events.reduce((sum, item) => sum + item.videosReceived, 0));
+  const week = await api.brandAnalytics({ days: 7, campaignId: id });
+  assert.equal(week.timeline.length, 7);
+  assert.deepEqual([week.timeline.at(-1)?.paid, week.timeline.at(-1)?.amountEur], [1, 100]);
 });

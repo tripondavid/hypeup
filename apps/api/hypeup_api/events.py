@@ -160,6 +160,14 @@ def my_ledger(user: User = Depends(current_user), store: Store = Depends(get_sto
     return store.influencer_releases([i.id for i in store.influencers_of_user(user.id)])
 
 
+@router.get("/influencers/me/submissions", response_model=list[Submission], response_model_exclude_none=True)
+def my_submissions(user: User = Depends(current_user), store: Store = Depends(get_store)) -> list[Submission]:
+    """Every video this influencer sent, to any event, newest first ("My videos", on any device)."""
+    if user.role != "INFLUENCER":
+        raise forbidden("Only influencer accounts send videos")
+    return store.influencer_submissions([i.id for i in store.influencers_of_user(user.id)])
+
+
 def _remove_event_files(uploads_dir, items: list[str]) -> None:
     """Best effort, after the database delete: the event's own files only. Shared demo media (/media/demo/...) stays."""
     clips_dir = uploads_dir / "clips"

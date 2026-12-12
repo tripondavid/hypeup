@@ -1,8 +1,9 @@
 import {
   RULE_KEYS, type AuditScorecard, type Campaign, type EventClip, type RuleCheckResult, type RuleKey, type RuleResult,
-  type Influencer, type Submission, type SuggestedInfluencer, type Tag, type User,
+  type BrandAnalytics, type EventResults, type Influencer, type InfluencerAnalytics, type LedgerEntry, type RejectionReason,
+  type Submission, type SuggestedInfluencer, type Tag, type TimelinePoint, type User,
 } from "@contracts/types";
-import type { Api, NewCampaign, NewOffer, NewSubmission, TikTokConnection, YouTubeConnection } from "./api";
+import type { AnalyticsFilter, Api, NewCampaign, NewOffer, NewSubmission, TikTokConnection, YouTubeConnection } from "./api";
 import { ApiError } from "./errors";
 import { cents, percent, RULE_NAMES } from "./format";
 import { clearMedia, saveMedia, videoLength } from "./media";
@@ -246,6 +247,67 @@ export class MockApi implements Api {
     return this.query((db, user) => db.ledger.filter(row => row.type === "RELEASE" && row.influencerId === this.profile(db, user).id));
   }
 
+  mySubmissions() {
+    return this.query((db, user) => {
+      const me = this.profile(db, user).id;
+      return db.submissions.filter(row => row.influencerId === me).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
+    });
+  }
+
+  brandAnalytics(filter: AnalyticsFilter = {}) {
+    return this.query((db, user): BrandAnalytics => {
+      let mine = db.campaigns.filter(row => row.brandId === user.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      if (filter.campaignId) {
+        mine = mine.filter(row => row.id === filter.campaignId);
+        if (!mine.length) throw new ApiError(404, "NOT_FOUND", "Event not found.");
+      }
+      const since = sinceDay(this.now(), filter.days);
+      const ids = new Set(mine.map(row => row.id));
+      const videos = db.submissions.filter(row => ids.has(row.campaignId) && (!since || row.submittedAt >= since));
+      const money = db.ledger.filter(row => ids.has(row.campaignId) && (row.type === "RELEASE" || row.type === "FEE") && (!since || row.createdAt >= since));
+      const paid = new Set(money.filter(row => row.type === "RELEASE").map(row => row.submissionId));
+      return {
+        totals: summarize(db, mine, true, since), events: mine.map(campaign => summarize(db, [campaign], false, since)),
+        timeline: timeline(this.now(), videos, money, paid, filter.days),
+      };
+    });
+  }
+
+  influencerAnalytics(filter: AnalyticsFilter = {}) {
+    return this.query((db, user): InfluencerAnalytics => {
+      const me = this.profile(db, user).id;
+      const since = sinceDay(this.now(), filter.days);
+      const inScope = (campaignId: string) => !filter.campaignId || campaignId === filter.campaignId;
+      const videos = db.submissions.filter(row => row.influencerId === me && inScope(row.campaignId) && (!since || row.submittedAt >= since));
+      const releases = db.ledger.filter(row => row.type === "RELEASE" && row.influencerId === me && inScope(row.campaignId)
+        && (!since || row.createdAt >= since) && videos.some(video => video.id === row.submissionId));
+      const paid = new Set(releases.map(row => row.submissionId));
+      const rejected = videos.filter(row => row.status === "REJECTED");
+      const passed = videos.filter(row => row.status === "VERIFIED");
+      const earned = cents(releases.reduce((sum, row) => sum + row.amountEur, 0));
+      const decided = passed.length + rejected.length;
+      const { views, emvEur } = reach(db, paid);
+      const latest = new Map<string, string>();
+      for (const row of videos) if ((latest.get(row.campaignId) ?? "") < row.submittedAt) latest.set(row.campaignId, row.submittedAt);
+      return {
+        earnedEur: earned, videosSent: videos.length, videosPaid: paid.size, videosRejected: rejected.length,
+        videosWaiting: Math.max(0, videos.length - paid.size - rejected.length),
+        videosAwaitingBudget: passed.filter(row => row.payoutStatus === "AWAITING_BUDGET").length,
+        ...(decided && { passRatePct: Math.round(1000 * passed.length / decided) / 10 }),
+        ...(paid.size && { avgEarnedPerPaidVideoEur: cents(earned / paid.size) }),
+        topRejectionReasons: reasons(db, rejected), ...(views !== undefined && { views }), emvEur,
+        events: [...latest.keys()].sort((a, b) => latest.get(b)!.localeCompare(latest.get(a)!)).map(campaignId => ({
+          campaignId, title: db.campaigns.find(row => row.id === campaignId)?.title ?? campaignId,
+          videosSent: videos.filter(row => row.campaignId === campaignId).length,
+          videosPaid: videos.filter(row => row.campaignId === campaignId && paid.has(row.id)).length,
+          videosRejected: rejected.filter(row => row.campaignId === campaignId).length,
+          earnedEur: cents(releases.filter(row => row.campaignId === campaignId).reduce((sum, row) => sum + row.amountEur, 0)),
+        })),
+        timeline: timeline(this.now(), videos, releases, paid, filter.days),
+      };
+    });
+  }
+
   async uploadFootage(campaignId: string, video: File) {
     const durationSec = await videoLength(video);
     const videoUrl = await saveMedia(video);
@@ -277,6 +339,16 @@ export class MockApi implements Api {
   clips(campaignId: string) { return this.query(db => db.clips.filter(row => row.campaignId === campaignId)); }
   editClip(id: string, change: { hookText: string }) {
     return this.change(db => Object.assign(find(db.clips, id, "clip"), { hookText: change.hookText || undefined }), 700);
+  }
+
+  deleteClip(id: string) {
+    return this.change((db, user) => {
+      const clip = find(db.clips, id, "clip");
+      if (find(db.campaigns, clip.campaignId, "event").brandId !== user.id) {
+        throw new ApiError(403, "FORBIDDEN", "This clip belongs to another brand's event");
+      }
+      db.clips = db.clips.filter(row => row.id !== id);
+    });
   }
 
   private record(db: Db, campaignId: string, type: "LOCK" | "RELEASE" | "FEE", amountEur: number, submission?: Submission) {
@@ -388,4 +460,74 @@ function find<T extends { id: string }>(rows: T[], id: string, what: string): T 
   const row = rows.find(entry => entry.id === id);
   if (!row) throw new ApiError(404, "NOT_FOUND", `This ${what} doesn’t exist.`);
   return row;
+}
+
+// Metrics, same definitions as apps/api/hypeup_api/results.py.
+function reasons(db: Db, rejected: Submission[]): RejectionReason[] {
+  const counts = new Map<string, number>();
+  for (const row of rejected) {
+    const card = db.scorecards.find(item => item.submissionId === row.id);
+    for (const label of new Set(card?.ruleChecks.filter(check => check.result === "FAILED").map(check => check.label) ?? []))
+      counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return [...counts].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([label, count]) => ({ label, count }));
+}
+
+function reach(db: Db, paid: Set<string | undefined>) {
+  const cards = db.scorecards.filter(card => paid.has(card.submissionId));
+  const known = cards.flatMap(card => card.metrics.views ?? []);
+  return { views: known.length ? known.reduce((a, b) => a + b, 0) : undefined, emvEur: cents(cards.reduce((sum, card) => sum + card.emvEur, 0)) };
+}
+
+/** Midnight UTC at the start of the period ("7" = today and the 6 days before), or undefined for all time. */
+function sinceDay(now: number, days?: number) {
+  if (!days) return undefined;
+  const start = new Date(now);
+  start.setUTCHours(0, 0, 0, 0);
+  start.setUTCDate(start.getUTCDate() - (days - 1));
+  return start.toISOString().slice(0, 10);
+}
+
+function timeline(now: number, videos: Submission[], money: LedgerEntry[], paid: Set<string | undefined>, days?: number): TimelinePoint[] {
+  const today = new Date(now).toISOString().slice(0, 10);
+  const dates = [...videos.map(row => row.submittedAt.slice(0, 10)), ...money.map(row => row.createdAt.slice(0, 10))].sort();
+  const first = days ? sinceDay(now, days)! : dates[0] && dates[0] < today ? dates[0] : sinceDay(now, 7)!;
+  const points: TimelinePoint[] = [];
+  for (let d = new Date(`${first}T00:00:00Z`); d.toISOString().slice(0, 10) <= today && points.length < 120; d.setUTCDate(d.getUTCDate() + 1)) {
+    const date = d.toISOString().slice(0, 10);
+    const sent = videos.filter(row => row.submittedAt.slice(0, 10) === date);
+    const paidCount = sent.filter(row => paid.has(row.id)).length;
+    const rejected = sent.filter(row => row.status === "REJECTED" && !paid.has(row.id)).length;
+    points.push({ date, videos: sent.length, paid: paidCount, rejected, waiting: sent.length - paidCount - rejected,
+      amountEur: cents(money.filter(row => row.createdAt.slice(0, 10) === date).reduce((sum, row) => sum + row.amountEur, 0)) });
+  }
+  return points;
+}
+
+function summarize(db: Db, campaigns: Campaign[], totals = false, since?: string): EventResults {
+  const ids = new Set(campaigns.map(row => row.id));
+  const videos = db.submissions.filter(row => ids.has(row.campaignId) && (!since || row.submittedAt >= since));
+  const ledger = db.ledger.filter(row => ids.has(row.campaignId) && (!since || row.type === "LOCK" || row.type === "REFUND" || row.createdAt >= since));
+  const sum = (type: string) => cents(ledger.filter(row => row.type === type).reduce((total, row) => total + row.amountEur, 0));
+  const paid = new Set(ledger.filter(row => row.type === "RELEASE").map(row => row.submissionId));
+  const rejected = videos.filter(row => row.status === "REJECTED");
+  const spent = cents(sum("RELEASE") + sum("FEE"));
+  const price = (row: Submission) => db.offers.find(offer => offer.id === row.offerId)?.offeredPayoutEur
+    ?? db.campaigns.find(campaign => campaign.id === row.campaignId)?.payoutPerVideoEur ?? 0;
+  const cards = db.scorecards.filter(card => ids.has(card.campaignId));
+  const { views, emvEur } = reach(db, paid);
+  const single = campaigns.length === 1 && !totals ? campaigns[0] : undefined;
+  return {
+    ...(single && { campaignId: single.id, title: single.title }),
+    videosReceived: videos.length, videosPaid: paid.size, videosRejected: rejected.length,
+    videosWaiting: Math.max(0, videos.length - paid.size - rejected.length),
+    creators: new Set(videos.map(row => row.influencerId)).size,
+    budgetEur: sum("LOCK"), spentEur: spent, heldEur: cents(campaigns.reduce((total, row) => total + row.escrowRemainingEur, 0)),
+    returnedEur: sum("REFUND"), ...(paid.size && { costPerPaidVideoEur: cents(spent / paid.size) }),
+    blockedEur: cents(rejected.reduce((total, row) => total + price(row), 0)), topRejectionReasons: reasons(db, rejected),
+    ...(cards.length && { avgCheckSec: Math.round(cards.reduce((total, card) => total + card.latencyMs, 0) / cards.length / 100) / 10 }),
+    ...(views !== undefined && { views, ...(spent && { emvPerEuroSpent: Math.round(100 * emvEur / spent) / 100 }),
+      ...(views && { costPer1000ViewsEur: cents(spent * 1000 / views) }) }),
+    emvEur, recordings: db.footage.filter(row => ids.has(row.campaignId)).length, clips: db.clips.filter(row => ids.has(row.campaignId)).length,
+  };
 }

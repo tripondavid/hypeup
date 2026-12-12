@@ -187,6 +187,8 @@ figcaption { margin-top: 5px; color: var(--muted); font-size: 12px; }
 .clips { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); gap: 18px; }
 .clip { display: grid; gap: 12px; align-content: start; padding: 14px; }
 .clip-stage { position: relative; aspect-ratio: 9 / 16; border-radius: 12px; overflow: hidden; background: #12160f; }
+.clip-stage.working { display: grid; place-items: center; padding: 20px; background: var(--raised); color: var(--muted); text-align: center; }
+.clip-stage.working p { display: grid; justify-items: center; gap: 12px; }
 .file-name { overflow-wrap: anywhere; }
 .clip-stage video { width: 100%; height: 100%; object-fit: contain; }
 .clip-stage .hook { position: absolute; top: 14%; left: 8%; right: 8%; text-align: center; color: #fff; font-weight: 800; font-size: 21px; line-height: 1.15; overflow-wrap: anywhere; text-shadow: 0 2px 8px rgba(0, 0, 0, .85), 0 0 2px #000; pointer-events: none; }

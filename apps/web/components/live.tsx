@@ -5,13 +5,14 @@ import type { Campaign, ClipMode } from "@contracts/types";
 import { isMock } from "@/lib/api";
 import { clock } from "@/lib/format";
 import { useAction } from "@/lib/hooks";
-import { isActive, tiktokLive, useCamera, type LiveStatus, type Wanted } from "@/lib/live";
+import { isActive, tiktokLive, type useCamera, type LiveStatus, type Wanted } from "@/lib/live";
 
 type Source = "TIKTOK" | "CAMERA";
 
 /** Connects a running live to the event. Its clips show up in the list below while it is still on. */
-export function LivePanel({ event, tiktok, reload, processing, expanded }: {
-  event: Campaign; tiktok?: LiveStatus | null; reload: () => Promise<void>; processing: boolean; expanded: boolean;
+export function LivePanel({ event, camera, tiktok, onConnect, reload, processing, expanded }: {
+  event: Campaign; camera: ReturnType<typeof useCamera>; tiktok?: LiveStatus | null;
+  onConnect: (link: string, wanted: Wanted) => Promise<void>; reload: () => Promise<void>; processing: boolean; expanded: boolean;
 }) {
   const [source, setSource] = useState<Source>(isMock ? "CAMERA" : "TIKTOK");
   const [allowed, setAllowed] = useState(false);
@@ -19,7 +20,6 @@ export function LivePanel({ event, tiktok, reload, processing, expanded }: {
   const [listen, setListen] = useState(false);
   const [phrase, setPhrase] = useState("");
   const { busy, message, run } = useAction();
-  const camera = useCamera(event.id);
   const active = isActive(camera.status) ? "CAMERA" : isActive(tiktok) ? "TIKTOK" : null;
 
   const toggle = (mode: ClipMode) => setModes(old => old.includes(mode) ? old.filter(item => item !== mode) : [...old, mode]);
@@ -30,8 +30,7 @@ export function LivePanel({ event, tiktok, reload, processing, expanded }: {
     run(async () => {
       if (!modes.length && !listen) throw new Error("Choose at least one thing to clip.");
       if (source === "CAMERA") { camera.start(wanted); return; }
-      await tiktokLive.start(event.id, String(form.get("link")).trim(), wanted);
-      await reload();
+      await onConnect(String(form.get("link")).trim(), wanted);
     });
   }
 

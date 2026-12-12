@@ -453,6 +453,88 @@ class LedgerEntry(BaseModel):
         return self
 
 
+class RejectionReason(BaseModel):
+    label: str  # the failed rule's label, e.g. "Brand mentions"
+    count: Count  # rejected videos that failed it
+
+
+class EventResults(BaseModel):
+    """What an event achieved so far, for the brand (GET /campaigns/{id}/results). All from stored data; no network.
+
+    Money: spent = RELEASE + FEE; held = still in the event (part may be set aside for offers); returned = REFUND.
+    blockedEur: the price of videos that were rejected, i.e. money the rule checks kept from paying for them.
+    Views and EMV come from paid videos' scorecards; they are only as real as the metrics source (cache in the demo).
+    """
+    campaignId: Optional[str] = None  # None in BrandAnalytics.totals (all the brand's events)
+    title: Optional[str] = None  # the event's title; None in totals
+    videosReceived: Count
+    videosPaid: Count
+    videosRejected: Count
+    videosWaiting: Count  # checking, waiting for views or review, or passed but not paid yet (budget or limit)
+    creators: Count  # different influencers who sent at least one video
+    budgetEur: Eur  # every LOCK: the starting budget plus top-ups
+    spentEur: Eur
+    heldEur: Eur
+    returnedEur: Eur
+    costPerPaidVideoEur: Optional[Eur] = None  # None until a video is paid
+    blockedEur: Eur
+    topRejectionReasons: List[RejectionReason]  # most common first, at most 3
+    avgCheckSec: Optional[float] = None  # mean time of a rule check; None before the first check
+    views: Optional[Count] = None  # paid videos with known views; None when none are known
+    emvEur: Eur  # earned media value of paid videos (emv_eur)
+    emvPerEuroSpent: Optional[float] = None  # emvEur / spentEur, 2 decimals; None until something is spent and views are known
+    costPer1000ViewsEur: Optional[Eur] = None  # spentEur per 1,000 known views
+    recordings: Count  # footage uploaded to the event
+    clips: Count
+
+
+class TimelinePoint(BaseModel):
+    """One day on the Analytics charts. Video counts are by the day the video was sent, with its current outcome."""
+    date: str  # YYYY-MM-DD (UTC)
+    videos: Count  # received (brand) or sent (influencer) that day
+    paid: Count
+    rejected: Count
+    waiting: Count
+    amountEur: Eur  # brand: spent that day (payouts + fees); influencer: earned that day (net)
+
+
+class BrandAnalytics(BaseModel):
+    """The brand's Analytics page (GET /brands/me/analytics?days=&campaignId=).
+
+    Filters: days (7, 30 or 90; absent = all time) limits videos, payouts and the timeline to that period; campaignId
+    limits everything to one event. Budget, held and returned are always the current amounts.
+    """
+    totals: EventResults
+    events: List[EventResults]  # newest event first
+    timeline: List[TimelinePoint]  # one point per day, oldest first
+
+
+class InfluencerEventAnalytics(BaseModel):
+    campaignId: str
+    title: str
+    videosSent: Count
+    videosPaid: Count
+    videosRejected: Count
+    earnedEur: Eur  # net, after the platform fee
+
+
+class InfluencerAnalytics(BaseModel):
+    """The influencer's Analytics page (GET /influencers/me/analytics). From stored data only."""
+    earnedEur: Eur  # every RELEASE to this influencer (net of fee)
+    videosSent: Count
+    videosPaid: Count
+    videosRejected: Count
+    videosWaiting: Count  # checking, waiting for views or review, or passed but not paid yet
+    videosAwaitingBudget: Count  # passed; paid when the brand adds budget
+    passRatePct: Optional[float] = None  # passed / (passed + rejected), 0..100, 1 decimal; None before any decision
+    avgEarnedPerPaidVideoEur: Optional[Eur] = None
+    topRejectionReasons: List[RejectionReason]  # what to fix, most common first, at most 3
+    views: Optional[Count] = None  # paid videos with known views
+    emvEur: Eur  # earned media value of paid videos
+    events: List[InfluencerEventAnalytics]  # events with at least one video, most recent video first
+    timeline: List[TimelinePoint]  # one point per day, oldest first (same days/campaignId filters as the brand page)
+
+
 class SuggestedInfluencer(BaseModel):
     influencer: Influencer
     score: Ratio
