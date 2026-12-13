@@ -19,11 +19,28 @@ def _load(model, name: str, folder: Path) -> list:
     return [model.model_validate(o) for o in json.loads((folder / name).read_text(encoding="utf-8"))]
 
 
+FICTIONAL_COMPETITORS = {"Red Bull": "Zyntra Energy", "Monster": "Kravo Rush"}
+
+
+def rename_fixture_competitors(store: Store) -> None:
+    """Older seeds named real brands as the demo event's competitors. Rename them to invented ones (no-op once done)."""
+    with store.conn() as c:
+        for cid, rules in c.execute("SELECT id, rules FROM campaigns WHERE rules LIKE '%Red Bull%' OR rules LIKE '%Monster%'").fetchall():
+            for old, new in FICTIONAL_COMPETITORS.items():
+                rules = rules.replace(old, new)
+            c.execute("UPDATE campaigns SET rules = ? WHERE id = ?", (rules, cid))
+        for sid, doc in c.execute("SELECT submission_id, doc FROM scorecards WHERE doc LIKE '%Red Bull%' OR doc LIKE '%Monster%'").fetchall():
+            for old, new in FICTIONAL_COMPETITORS.items():
+                doc = doc.replace(old, new)
+            c.execute("UPDATE scorecards SET doc = ? WHERE submission_id = ?", (doc, sid))
+
+
 def seed(store: Store, folder: Path = FIXTURES_DIR, reset: bool = False) -> bool:
     """Seeds when the database is empty (or after reset). Returns True if it seeded."""
     if reset:
         store.reset()
     if not store.is_empty():
+        rename_fixture_competitors(store)
         return False
     store.seed(_load(User, "users.json", folder), _load(Influencer, "influencers.json", folder),
                _load(Campaign, "campaigns.json", folder), _load(LedgerEntry, "ledger.json", folder))

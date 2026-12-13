@@ -74,8 +74,8 @@ def test_tag_keywords_match_whole_words():
     ("VOLT #VOLTAGE #SunwaveFest #ad", "REJECTED"),        # look-alike hashtags don't count
     ("VOLT #volt #sunwave #ad", "VERIFIED"),               # case doesn't matter
     ("Revolting night #VOLT #Sunwave #ad", "VERIFIED"),
-    ("Better than Red Bulls? #VOLT #Sunwave #ad", "VERIFIED"),  # 'Red Bulls' is not the competitor 'Red Bull'
-    ("Better than red bull! #VOLT #Sunwave #ad", "REJECTED"),
+    ("Better than Zyntra Energys? #VOLT #Sunwave #ad", "VERIFIED"),  # 'Zyntra Energys' is not the competitor 'Zyntra Energy'
+    ("Better than zyntra energy! #VOLT #Sunwave #ad", "REJECTED"),
 ])
 def test_caption_rules_use_whole_words(tmp_path, caption, status):
     client, _ = make(tmp_path)

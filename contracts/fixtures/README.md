@@ -15,6 +15,6 @@ Sign in as `usr_brand_volt` (brand that owns the event), `usr_brand_nordic` (a b
 
 Media paths start with `/media/demo/`: unzip `docs/pillar-1/stage-rehearsal.zip` into `uploads/demo/` (the api serves `uploads/` at `/media`). Avatars and `frame-5s.jpg` do not exist yet; the web app should show a placeholder. The example clips point to the rehearsal clips, whose files may not be vertical yet.
 
-`contracts/mock-audit.json` still uses the earlier Red Bull example; `example-scorecards.json` is the same scorecard rebranded to VOLT. Change both when the team confirms the demo brand.
+`contracts/mock-audit.json` still uses the earlier example competitor; `example-scorecards.json` is the same scorecard rebranded to VOLT. Change both when the team confirms the demo brand.
 
 Change a fixture: edit it, then check it loads (`PYTHONPATH=. python3 -c "..."` with the matching model in `schemas.py`), and tell the web lane.

@@ -60,7 +60,7 @@
         "ruleKey": "brand_safety",
         "label": "No Competitors / Hate Speech",
         "result": "PASSED",
-        "evidence": "No banned competitors (Red Bull, Monster) or unsafe content in video/caption"
+        "evidence": "No banned competitors (Zyntra Energy, Kravo Rush) or unsafe content in video/caption"
       },
       {
         "ruleKey": "duration",

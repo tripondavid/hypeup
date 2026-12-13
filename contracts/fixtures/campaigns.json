@@ -29,8 +29,8 @@
       "blockNegativeSentiment": true,
       "requireCampaignDisclosure": true,
       "bannedCompetitors": [
-        "Red Bull",
-        "Monster"
+        "Zyntra Energy",
+        "Kravo Rush"
       ],
       "blockHateSpeech": true,
       "minDurationSec": 7,

@@ -278,7 +278,8 @@ Going live needs a licensed payment provider, official platform APIs and real ac
 | **API** | [FastAPI](https://fastapi.tiangolo.com), [Pydantic](https://docs.pydantic.dev), [Uvicorn](https://www.uvicorn.org), [HTTPX](https://www.python-httpx.org), [SQLite](https://sqlite.org) |
 | **Video and sound** | [FFmpeg](https://ffmpeg.org), static-ffmpeg, [Pillow](https://python-pillow.org), [NumPy](https://numpy.org), [MediaPipe](https://ai.google.dev/edge/mediapipe), LiteRT, [yt-dlp](https://github.com/yt-dlp/yt-dlp) for the live capture experiment |
 | **AI models** | Gemini 3.5 Flash-Lite, Deepgram Nova-3, YAMNet (runs locally) |
-| **AI coding assistants** | Claude Code |
+| **AI coding assistants** | Claude Code: most of the code was written with its assistance and reviewed by the team |
+| **AI-generated content** | In the product, clip titles, reasons and hook text, tag suggestions and rule-check evidence are AI-generated (Gemini, Deepgram) and marked as AI |
 | **Demo media** | Synthetic festival recording and fictional VOLT artwork, in [`stage-rehearsal.zip`](docs/pillar-1/stage-rehearsal.zip). Creator profiles and numbers are made up |
 
 ## 📚 Docs

@@ -16,7 +16,7 @@
     "engagementRatio": 0.0779,
     "fraudSuspected": false
   },
-  "transcript": "Suntem la Beach, Please! si ne tinem energia sus cu Red Bull rece toata noaptea! Clip realizat in parteneriat cu campania oficiala.",
+  "transcript": "Suntem la Beach, Please! si ne tinem energia sus cu Zyntra Energy rece toata noaptea! Clip realizat in parteneriat cu campania oficiala.",
   "sentiment": "POSITIVE",
   "ruleChecks": [
     {
@@ -35,13 +35,13 @@
       "ruleKey": "logo_visibility",
       "label": "Logo / Product Placement",
       "result": "PASSED",
-      "evidence": "Red Bull can detected across 3 frames (avg 9.4% screen area)"
+      "evidence": "Zyntra Energy can detected across 3 frames (avg 9.4% screen area)"
     },
     {
       "ruleKey": "brand_mentions",
       "label": "Brand Verbal Mention",
       "result": "PASSED",
-      "evidence": "Mentioned 'Red Bull' 1x in transcript at 00:05.2 + 1x in caption (#RedBull)"
+      "evidence": "Mentioned 'Zyntra Energy' 1x in transcript at 00:05.2 + 1x in caption (#RedBull)"
     },
     {
       "ruleKey": "sentiment",
@@ -80,7 +80,7 @@
       "imageUrl": "/demo/frame-5s.jpg",
       "detections": [
         {
-          "label": "Red Bull",
+          "label": "Zyntra Energy",
           "isCompetitor": false,
           "confidence": 0.96,
           "box2d": [
