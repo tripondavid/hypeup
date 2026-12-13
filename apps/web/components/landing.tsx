@@ -161,8 +161,8 @@ export function Landing() {
         {jury && <aside className="jury-guide" aria-label="For the jury">
           <strong>Judging HypeUp? Try it in one click, no sign-up:</strong>
           <ol>
-            <li><b>Brand:</b> {jury.synthetic ? <button type="button" className="text-button" disabled={busy} onClick={() => signIn("usr_syn_brand_lumo", "BRAND")}>Continue as Lumo Sparkling</button> : "Continue as VOLT Energy"} → Analytics, an event’s videos and their AI scorecards, Clip Studio → Export.</li>
-            <li><b>Creator:</b> Continue as Andrei → pick an event, send a short MP4 and watch the AI check it; Wallet and Analytics.</li>
+            <li><b>Brand:</b> {jury.synthetic ? <button type="button" className="text-button" disabled={busy} onClick={() => signIn("usr_syn_brand_lumo", "BRAND")}>Continue as Lumo Sparkling</button> : <button type="button" className="text-button" disabled={busy} onClick={() => signIn("usr_brand_volt", "BRAND")}>Continue as VOLT Energy</button>} → Analytics, an event’s videos and their AI scorecards, Clip Studio → Export.</li>
+            <li><b>Creator:</b> <button type="button" className="text-button" disabled={busy} onClick={() => signIn("usr_inf_andrei", "INFLUENCER")}>Continue as Andrei</button> → pick an event, send a short MP4 and watch the AI check it; Wallet and Analytics.</li>
             <li><b>HypeUp team:</b> <button type="button" className="text-button" disabled={busy} onClick={() => signIn(TEAM_ACCOUNT, "ADMIN")}>Open the platform view</button> → unit economics, funnel, benchmarks.</li>
           </ol>
           <small>{jury.synthetic ? "Demo data is synthetic: every brand, creator and number in it is invented. " : ""}Videos are checked by the real AI (Gemini and Deepgram). Sign-in with Google works for anyone. Connecting TikTok or YouTube works only for test accounts while our apps are in TikTok’s sandbox and Google’s testing mode, so we show it in the live demo.</small>
