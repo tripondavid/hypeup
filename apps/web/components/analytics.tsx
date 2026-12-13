@@ -12,7 +12,7 @@ import { Waiting } from "./ui";
 type Stat = [label: string, value: string, hint?: string];
 
 /** A row of big numbers, same look as the dashboard's Performance box. */
-function Stats({ title, note, stats }: { title: string; note?: string; stats: Stat[] }) {
+export function Stats({ title, note, stats }: { title: string; note?: string; stats: Stat[] }) {
   return <section className="panel stack performance">
     <div className="between"><h2>{title}</h2>{note && <span className="muted">{note}</span>}</div>
     <dl>{stats.map(([label, value, hint]) => <div key={label}>
@@ -21,7 +21,7 @@ function Stats({ title, note, stats }: { title: string; note?: string; stats: St
   </section>;
 }
 
-function Reasons({ title, reasons, empty }: { title: string; reasons: RejectionReason[]; empty: string }) {
+export function Reasons({ title, reasons, empty }: { title: string; reasons: RejectionReason[]; empty: string }) {
   return <section className="panel stack">
     <h2>{title}</h2>
     {reasons.length
@@ -33,28 +33,28 @@ function Reasons({ title, reasons, empty }: { title: string; reasons: RejectionR
 }
 
 const money = (value?: number) => value === undefined ? "—" : eur(value);
-const PERIODS: [AnalyticsFilter["days"], string][] = [[7, "7 days"], [30, "30 days"], [90, "90 days"], [undefined, "All time"]];
+export const PERIODS: [AnalyticsFilter["days"], string][] = [[7, "7 days"], [30, "30 days"], [90, "90 days"], [undefined, "All time"]];
 
 /** One row above the charts: the period, then which event. Changing either reloads the whole page's numbers. */
-function Filters({ filter, onChange, events }: {
-  filter: AnalyticsFilter; onChange: (next: AnalyticsFilter) => void; events: { id: string; title: string }[];
+export function Filters({ filter, onChange, events }: {
+  filter: AnalyticsFilter; onChange: (next: AnalyticsFilter) => void; events?: { id: string; title: string }[];
 }) {
   return <div className="analytics-filters">
     <div className="tabs" role="group" aria-label="Period">
       {PERIODS.map(([days, label]) => <button key={label} type="button" aria-pressed={filter.days === days}
         onClick={() => onChange({ ...filter, days })}>{label}</button>)}
     </div>
-    <label className="row">
+    {events && <label className="row">
       <span className="muted">Event</span>
       <select value={filter.campaignId ?? ""} onChange={event => onChange({ ...filter, campaignId: event.target.value || undefined })}>
         <option value="">All events</option>
         {events.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
       </select>
-    </label>
+    </label>}
   </div>;
 }
 
-const periodNote = (filter: AnalyticsFilter) => filter.days ? `last ${filter.days} days` : "all time";
+export const periodNote = (filter: AnalyticsFilter) => filter.days ? `last ${filter.days} days` : "all time";
 const sample = isMock ? "Demo data · " : "";
 
 /** Brand → Analytics: what all events cost and achieved, then one row per event. */

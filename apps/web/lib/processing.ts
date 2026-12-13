@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { ClipMode, EventClip } from "@contracts/types";
-import { api } from "./api";
+import { api, type MakeClipsOptions } from "./api";
 import { errorText } from "./errors";
 
 /** A video that is being turned into clips. With `result` it is over, and that is what the user should know. */
@@ -28,12 +28,13 @@ export function addJob(event: string, name: string, step: string) {
   };
 }
 
-export async function clipVideo(event: string, video: File, mode: ClipMode, onReady: (clips: EventClip[]) => void) {
+export async function clipVideo(event: string, video: File, mode: ClipMode, onReady: (clips: EventClip[]) => void,
+  options?: MakeClipsOptions) {
   const job = addJob(event, video.name, "Uploading…");
   try {
     const { id } = await api.uploadFootage(event, video);
     job.step(mode === "SPONSOR" ? "Looking for your logo…" : "Watching it to find the best moments…");
-    const made = await api.makeClips(id, mode);
+    const made = await api.makeClips(id, mode, options);
     if (made.length) onReady(made);
     job.finish(made.length ? undefined : mode === "SPONSOR" ? "Your logo wasn’t found in this video, so there are no sponsor clips."
       : "Nothing stood out in this video, so no clips were made.");

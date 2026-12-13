@@ -1,6 +1,7 @@
 """HYPEUP api (SWE 2), port 8000. Routes follow contracts/api.md. Start with apps/api/run.sh (uvicorn --factory)."""
 from __future__ import annotations
 
+import mimetypes
 from typing import Optional
 
 from fastapi import Depends, FastAPI, Query
@@ -10,7 +11,7 @@ from pydantic import BaseModel
 
 from contracts.schemas import TAGS, Campaign, Influencer, User
 
-from . import accounts, audit, clips, events, oauth, offers, payouts, publish, results, submissions, suggestions, youtube_oauth
+from . import accounts, audit, clips, events, export, oauth, offers, payouts, publish, results, submissions, suggestions, youtube_oauth
 from .auth import current_user, get_store, make_token
 from .config import Settings
 from .errors import ApiError, install, not_found
@@ -30,12 +31,16 @@ class LoginResponse(BaseModel):
 class MeResponse(BaseModel):
     user: User
     influencer: Optional[Influencer] = None
+    platformFeePct: float = 10.0
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     store = Store(settings.database_path)
     seed(store)
+    if settings.synthetic_demo:  # fictional brands, creators and videos for the jury demo (ids start with "syn")
+        from . import synthetic
+        synthetic.load(store, settings)
     store.sweepers.append(lambda: payouts.expire_waiting(store, settings))
     store.before_close.append(lambda campaign_id: payouts.final_checks(store, settings, campaign_id))
     audit.resume_unfinished(store, settings)
@@ -47,12 +52,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings, app.state.store = settings, store
     install(app)
     app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"],
-                       allow_headers=["*"])
+                       allow_headers=["*"], expose_headers=["Accept-Ranges", "Content-Range", "Content-Length"])
+    mimetypes.add_type("image/webp", ".webp")  # Windows doesn't know it
     app.mount("/media", StaticFiles(directory=settings.uploads_dir), name="media")
 
     @app.get("/health")
     def health() -> dict:
-        return {"ok": True, "service": "api"}
+        return {"ok": True, "service": "api", "platformFeePct": float(settings.platform_fee_pct)}
 
     # ---- accounts
     @app.post("/auth/login", response_model=LoginResponse)
@@ -67,7 +73,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/me", response_model=MeResponse, response_model_exclude_none=True)
     def me(user: User = Depends(current_user), store: Store = Depends(get_store)) -> MeResponse:
         profiles = store.influencers_of_user(user.id) if user.role == "INFLUENCER" else []
-        return MeResponse(user=user, influencer=profiles[0] if profiles else None)
+        return MeResponse(user=user, influencer=profiles[0] if profiles else None,
+                          platformFeePct=float(settings.platform_fee_pct))
 
     @app.get("/tags")
     def tags(_: User = Depends(current_user)) -> list[str]:
@@ -83,6 +90,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(publish.router)
     app.include_router(accounts.router)
     app.include_router(results.router)
+    app.include_router(export.router)
 
     # ---- events: list and read (create, edit, close in events.py)
     @app.get("/campaigns", response_model=list[Campaign], response_model_exclude_none=True)

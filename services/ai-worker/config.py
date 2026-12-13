@@ -53,7 +53,8 @@ class Settings:
 
 def get_settings() -> Settings:
     """Return current runtime settings, reading env vars dynamically."""
-    uploads_dir = REPO_ROOT / "uploads"
+    raw_uploads = os.getenv("UPLOADS_DIR", "").strip()
+    uploads_dir = Path(raw_uploads).resolve() if raw_uploads else (REPO_ROOT / "uploads")
     return Settings(
         gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
         gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite",

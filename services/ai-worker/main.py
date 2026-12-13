@@ -17,6 +17,7 @@ from contracts.schemas import (
     EventClip,
     Footage,
     PostMetrics,
+    ReframeMethod,
     Submission,
     Tag,
 )
@@ -48,6 +49,17 @@ class ClipsRequest(BaseModel):
 class RenderClipRequest(BaseModel):
     clip: EventClip
     footagePath: str
+
+
+class AnalyzeClipRequest(BaseModel):
+    clip: EventClip
+    footagePath: str
+    targetBrandName: Optional[str] = None
+    sponsorLogoPath: Optional[str] = None
+    bannedCompetitors: List[str] = Field(default_factory=list)
+    requiredSpokenPhrase: Optional[str] = None
+    reframeOverride: Optional[ReframeMethod] = None
+    snapToSentences: bool = False
 
 
 class SuggestTagsRequest(BaseModel):
@@ -211,6 +223,18 @@ async def render_clip_endpoint(req: RenderClipRequest) -> EventClip:
         pass
     clip_url = "/media/demo/opening-hook.mp4" if (req.clip.hookText and req.clip.hookText.strip()) else req.clip.clipUrl
     return req.clip.model_copy(update={"clipUrl": clip_url})
+
+
+@app.post("/analyze-clip", response_model=EventClip)
+async def analyze_clip_endpoint(req: AnalyzeClipRequest) -> EventClip:
+    clips_mod = importlib.import_module("pipelines.clips")
+    fn = getattr(clips_mod, "analyze_clip", None)
+    if fn is not None:
+        res = fn(req)
+        if inspect.isawaitable(res):
+            res = await res
+        return res
+    return req.clip.model_copy(update={"status": "READY"})
 
 
 @app.post("/suggest-tags", response_model=SuggestTagsResponse)

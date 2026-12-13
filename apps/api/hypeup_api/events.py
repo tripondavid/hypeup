@@ -10,14 +10,29 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from pydantic import AnyHttpUrl, AwareDatetime, BaseModel, Field, ValidationError
 
-from contracts.schemas import Campaign, CampaignRules, LedgerEntry, Submission, Tag, User
+from contracts.schemas import Campaign, CampaignRules, EventRule, LedgerEntry, Submission, Tag, User
 
 from . import clock, db, limits, media, payouts, uploads
 from .auth import brand_user, current_user, get_store
 from .errors import ApiError, forbidden, not_found
-from .store import Store, new_id
+from .store import Store, for_rule, new_id
 
 router = APIRouter()
+
+
+MAX_EXTRA_RULES = 9
+
+
+class NewRule(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    maxVideos: int = Field(ge=1, le=1000)
+    payoutPerVideoEur: Decimal = Field(gt=0, max_digits=9, decimal_places=2)
+    rules: CampaignRules
+
+    def with_budget(self) -> EventRule:
+        budget = self.payoutPerVideoEur * self.maxVideos
+        return EventRule(id=new_id("rule"), name=self.name, maxVideos=self.maxVideos, rules=self.rules,
+                         payoutPerVideoEur=self.payoutPerVideoEur, budgetEur=budget, escrowRemainingEur=budget)
 
 
 class NewEvent(BaseModel):
@@ -31,6 +46,8 @@ class NewEvent(BaseModel):
     payoutPerVideoEur: Decimal = Field(gt=0, max_digits=9, decimal_places=2)
     endsAt: AwareDatetime
     rules: CampaignRules
+    ruleName: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    extraRules: List[NewRule] = Field(default=[], max_length=MAX_EXTRA_RULES)
 
 
 class EventChange(BaseModel):
@@ -65,21 +82,36 @@ def create_event(request: Request, logo: UploadFile = File(...), data: str = For
     limits.check_events(store, request.app.state.settings, user)
     campaign_id = new_id("cmp")
     _, logo_url = uploads.save_image(logo, request.app.state.settings, "logos", campaign_id)
-    budget = event.payoutPerVideoEur * event.maxVideos
+    extra = [rule.with_budget() for rule in event.extraRules]
+    budget = event.payoutPerVideoEur * event.maxVideos + sum(rule.budgetEur for rule in extra)
     campaign = Campaign(id=campaign_id, brandId=user.id, orgName=user.displayName, logoUrl=logo_url, title=event.title,
                         description=event.description, websiteUrl=str(event.websiteUrl),
                         targetAudience=event.targetAudience, tags=event.tags, status="OPEN", budgetEur=budget,
                         escrowRemainingEur=budget, committedEur=0, maxVideos=event.maxVideos,
                         maxVideosPerInfluencer=event.maxVideosPerInfluencer,
                         payoutPerVideoEur=event.payoutPerVideoEur, rules=event.rules, createdAt=now,
+                        ruleName=event.ruleName, extraRules=extra,
                         endsAt=event.endsAt)
     store.insert_campaign(campaign)
+    return store.get_campaign(campaign_id)
+
+
+@router.post("/campaigns/{campaign_id}/rules", response_model=Campaign, response_model_exclude_none=True, status_code=201)
+def add_rule(campaign_id: str, body: NewRule, user: User = Depends(brand_user), store: Store = Depends(get_store)) -> Campaign:
+    """Adds another rule with its own budget, held from now on (another LOCK)."""
+    owned_campaign(store, campaign_id, user)
+    outcome = store.add_rule(campaign_id, body.with_budget(), MAX_EXTRA_RULES)
+    if outcome == "CLOSED":
+        raise ApiError(409, "EVENT_CLOSED", "The event is closed")
+    if outcome == "FULL":
+        raise ApiError(409, "TOO_MANY_RULES", f"An event can have {MAX_EXTRA_RULES + 1} rules")
     return store.get_campaign(campaign_id)
 
 
 @router.patch("/campaigns/{campaign_id}", response_model=Campaign, response_model_exclude_none=True)
 def change_event(campaign_id: str, change: EventChange, request: Request, user: User = Depends(brand_user),
                  store: Store = Depends(get_store)) -> Campaign:
+    """Changes the end date, and the first rule's price and number of videos."""
     campaign = owned_campaign(store, campaign_id, user)
     if campaign.status != "OPEN":
         raise ApiError(409, "EVENT_CLOSED", "The event is closed")
@@ -88,13 +120,14 @@ def change_event(campaign_id: str, change: EventChange, request: Request, user: 
     ends_at: datetime = change.endsAt or campaign.endsAt
     if ends_at <= clock.now():
         raise ApiError(400, "BAD_REQUEST", "endsAt must be in the future")
-    paid = sum(1 for e in store.campaign_ledger(campaign_id) if e.type == "RELEASE")
+    with store.conn() as c:
+        paid = store.rule_paid(c, campaign_id, None)
+        free = db.eur(store.rule_free(c, campaign_id, None))  # money promised to offers is not available
     if max_videos < paid:
         raise ApiError(400, "BAD_REQUEST", f"{paid} videos are already paid; maxVideos cannot be lower")
     if campaign.maxVideosPerInfluencer > max_videos:
         raise ApiError(400, "BAD_REQUEST", "maxVideos cannot be lower than maxVideosPerInfluencer")
     needed = (max_videos - paid) * price
-    free = campaign.escrowRemainingEur - campaign.committedEur  # money promised to offers is not available
     if needed > free:
         raise ApiError(409, "BUDGET_EXHAUSTED", "Not enough free money for this change: top up first",
                        {"freeEur": float(free), "neededEur": float(needed)})
@@ -106,10 +139,25 @@ def change_event(campaign_id: str, change: EventChange, request: Request, user: 
     return store.get_campaign(campaign_id)
 
 
+@router.post("/campaigns/{campaign_id}/cover", response_model=Campaign, response_model_exclude_none=True)
+def set_cover(campaign_id: str, request: Request, cover: UploadFile = File(...), user: User = Depends(brand_user),
+              store: Store = Depends(get_store)) -> Campaign:
+    """The event's banner, for everyone who sees the event. Ended events can change theirs too."""
+    campaign = owned_campaign(store, campaign_id, user)
+    uploads_dir = request.app.state.settings.uploads_dir
+    # A new name per upload, so browsers don't keep showing the previous picture.
+    _, url = uploads.save(cover, uploads_dir, "covers", new_id(campaign_id), uploads.IMAGE_TYPES, uploads.MAX_IMAGE_BYTES)
+    store.set_cover(campaign_id, url)
+    if campaign.coverUrl:
+        _remove_event_files(uploads_dir, [campaign.coverUrl])
+    return store.get_campaign(campaign_id)
+
+
 class TopUp(BaseModel):
     amountEur: Decimal = Field(gt=0, max_digits=9, decimal_places=2)
-    # Omitted: as many extra videos as the amount pays for at the event's price, so the money can actually be used.
+    # Omitted: as many extra videos as the amount pays for at the rule's price, so the money can actually be used.
     addVideos: Optional[int] = Field(default=None, ge=0, le=1000)
+    ruleId: Optional[str] = None  # the rule that gets the money; absent = the event's first rule
 
 
 @router.post("/campaigns/{campaign_id}/top-up", response_model=Campaign, response_model_exclude_none=True)
@@ -119,14 +167,21 @@ def top_up(campaign_id: str, body: TopUp, request: Request, user: User = Depends
     campaign = owned_campaign(store, campaign_id, user)
     if campaign.status != "OPEN":
         raise ApiError(409, "EVENT_CLOSED", "The event is closed")
+    terms = for_rule(campaign, body.ruleId)
+    if terms is None:
+        raise not_found("Rule")
     amount = db.cents(body.amountEur)
-    add_videos = body.addVideos if body.addVideos is not None else amount // db.cents(campaign.payoutPerVideoEur)
+    add_videos = body.addVideos if body.addVideos is not None else amount // db.cents(terms.payoutPerVideoEur)
     with store.conn() as c, db.transaction(c):
         added = c.execute("UPDATE campaigns SET budget_cents = budget_cents + ?, escrow_remaining_cents = "
                           "escrow_remaining_cents + ?, max_videos = max_videos + ? WHERE id = ? AND status = 'OPEN'",
-                          (amount, amount, add_videos, campaign_id)).rowcount
+                          (amount, amount, 0 if body.ruleId else add_videos, campaign_id)).rowcount
         if not added:  # closed between the check above and this update
             raise ApiError(409, "EVENT_CLOSED", "The event is closed")
+        if body.ruleId:
+            c.execute("UPDATE campaign_rules SET budget_cents = budget_cents + ?, escrow_remaining_cents = "
+                      "escrow_remaining_cents + ?, max_videos = max_videos + ? WHERE id = ?",
+                      (amount, amount, add_videos, body.ruleId))
         store._ledger(c, campaign_id, "LOCK", amount, clock.iso(clock.now()))
     payouts.pay_waiting(store, request.app.state.settings, campaign_id)
     return store.get_campaign(campaign_id)
@@ -178,7 +233,7 @@ def _remove_event_files(uploads_dir, items: list[str]) -> None:
             targets = [clips_dir / "_work" / item[8:]]
         else:
             path = media.url_to_path(uploads_dir, item)
-            targets = [path] if path and path.parent.name in ("logos", "footage", "clips") else []
+            targets = [path] if path and path.parent.name in ("logos", "covers", "footage", "clips") else []
         for target in targets:
             if target.is_dir():
                 shutil.rmtree(target, ignore_errors=True)

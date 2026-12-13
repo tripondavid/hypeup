@@ -31,10 +31,15 @@ def _sqlite_path(url: str) -> Path:
     return path if path.is_absolute() else REPO_ROOT / path
 
 
+def _uploads_path(raw: str) -> Path:
+    path = Path(raw.strip())
+    return path if path.is_absolute() else REPO_ROOT / path
+
+
 @dataclass
 class Settings:
     database_path: Path = field(default_factory=lambda: _sqlite_path(env("DATABASE_URL", "sqlite:///./hypeup.db")))
-    uploads_dir: Path = field(default_factory=lambda: REPO_ROOT / "uploads")
+    uploads_dir: Path = field(default_factory=lambda: _uploads_path(env("UPLOADS_DIR", "uploads")))
     ai_worker_url: str = field(default_factory=lambda: env("AI_WORKER_URL", "http://localhost:8001"))
     # worker: call the ai-worker (audit, clips, tag suggestions), falling back to offline results if it fails;
     # mock: never call it.
@@ -44,6 +49,9 @@ class Settings:
     platform_fee_pct: Decimal = field(default_factory=lambda: Decimal(env("PLATFORM_FEE_PCT", "10")))
     # cache: cached demo numbers (contracts/fixtures/post-metrics.json). Scraping real posts is not built yet.
     metrics_source: str = field(default_factory=lambda: env("METRICS_SOURCE", "cache"))
+    # Platform benchmarks show a segment's numbers only with at least this many creators in it (never below 2).
+    synthetic_demo: bool = field(default_factory=lambda: env("SYNTHETIC_DEMO", "false").lower() in ("1", "true", "yes"))
+    benchmark_min_creators: int = field(default_factory=lambda: max(2, int(env("BENCHMARK_MIN_CREATORS", "5"))))
     metrics_recheck_max_days: int = field(default_factory=lambda: int(env("METRICS_RECHECK_MAX_DAYS", "5")))
     metrics_recheck_interval_hours: int = field(default_factory=lambda: int(env("METRICS_RECHECK_INTERVAL_HOURS", "24")))
     # TikTok Login Kit (fork experiment). Redirect must be a registered https URL, e.g. https://<api-domain>/oauth/tiktok/callback.

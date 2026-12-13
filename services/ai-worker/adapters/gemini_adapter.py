@@ -244,7 +244,8 @@ async def audit_single_frame(
     if parsed is None:
         parsed = _FrameAuditSchema.model_validate_json(response.text)
 
-    detections = _sanitize_detections(parsed.detections)
+    # With no competitors listed, a competitor flag is the model's own guess: the logo is neither the sponsor nor banned.
+    detections = [d for d in _sanitize_detections(parsed.detections) if competitors or not d.isCompetitor]
     cost_usd, in_tok, out_tok = _compute_cost(response.usage_metadata)
     return FrameAuditResult(
         detections=detections,
@@ -429,7 +430,8 @@ async def detect_clip_framing_targets(
     if parsed is None:
         parsed = _FramingTargetSchema.model_validate_json(response.text)
 
-    brands = _sanitize_detections(parsed.brandBoxes)
+    # This prompt doesn't name the competitors, so a flag would be a guess. render.build_tracked_box_samples matches the event's list.
+    brands = [b.model_copy(update={"isCompetitor": False}) for b in _sanitize_detections(parsed.brandBoxes)]
     subj: Optional[Tuple[int, int, int, int]] = None
     if parsed.subjectBox and len(parsed.subjectBox) == 4:
         ymin, xmin, ymax, xmax = [max(0, min(1000, int(round(c)))) for c in parsed.subjectBox]

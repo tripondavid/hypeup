@@ -8,3 +8,6 @@ export const ACCOUNTS: { userId: string; role: AccountRole; name: string; detail
   { userId: "usr_inf_maria", role: "INFLUENCER", name: "Maria", detail: "@maria.eats", platform: "TIKTOK" },
   { userId: "usr_inf_radu", role: "INFLUENCER", name: "Radu", detail: "@radu.lens", platform: "INSTAGRAM" },
 ];
+
+// The HypeUp team demo account (api: team_users table, role ADMIN). Opens the Platform page.
+export const TEAM_ACCOUNT = "usr_team_hypeup";

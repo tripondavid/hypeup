@@ -34,7 +34,9 @@ button, input, select, textarea { font: inherit; min-width: 0; }
 button { cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: .58; }
 a { text-decoration: none; color: inherit; }
-:is(button, a, input, select, textarea, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+:is(button, a, input, select, textarea, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+/* On a purple button a purple ring would disappear */
+.button.primary:focus-visible { outline-color: var(--text); }
 h1, h2, h3, p, figure, dl, dd, ul { margin: 0; padding: 0; }
 ul { list-style: none; }
 h1 { font-size: clamp(30px, 3.4vw, 44px); line-height: 1.08; letter-spacing: -.04em; font-weight: 760; overflow-wrap: anywhere; }
@@ -185,6 +187,14 @@ figcaption { margin-top: 5px; color: var(--muted); font-size: 12px; }
 
 /* Clips */
 .clips { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); gap: 18px; }
+.clip-groups { display: flex; flex-wrap: wrap; gap: 32px 18px; }
+.clip-group { display: grid; gap: 12px; align-content: start; max-width: 100%; }
+.clip-group h3 { font-size: 18px; letter-spacing: -.02em; }
+.clip-group h3 .muted { font-weight: 500; }
+.clip-group h4 { font-size: 15px; font-weight: 650; margin: 0; }
+.clip-row { display: flex; flex-wrap: wrap; gap: 18px; }
+.clip-row .clip { width: 260px; max-width: 100%; }
+@media (max-width: 660px) { .clip-group, .clip-row .clip { width: 100%; } }
 .clip { display: grid; gap: 12px; align-content: start; padding: 14px; }
 .clip-stage { position: relative; aspect-ratio: 9 / 16; border-radius: 12px; overflow: hidden; background: #12160f; }
 .clip-stage.working { display: grid; place-items: center; padding: 20px; background: var(--raised); color: var(--muted); text-align: center; }
@@ -228,6 +238,11 @@ figcaption { margin-top: 5px; color: var(--muted); font-size: 12px; }
 .rule-set { display: grid; gap: 10px; list-style: none; margin: 0; padding: 0; }
 .rule-set > li { display: grid; gap: 10px; padding: 13px 15px; border: 1px solid var(--line); border-radius: 12px; }
 .rule-set h3 { font-size: 14px; }
+.banner-preview { width: 100%; max-height: 150px; object-fit: cover; border-radius: 12px; }
+.add-rule { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.rule-budgets { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; font-size: 14px; }
+.rule-budgets li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 14px; overflow-wrap: anywhere; }
+.rule-budgets li + li { border-top: 1px solid var(--line); padding-top: 8px; }
 .size { display: flex; align-items: center; gap: 12px; }
 .size input[type="range"] { flex: 1; min-width: 0; min-height: 0; padding: 0; accent-color: var(--accent); }
 .size input[type="number"] { width: 84px; }

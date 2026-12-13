@@ -16,14 +16,26 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+from weakref import WeakValueDictionary
 
 from PIL import Image, ImageDraw, ImageFont
 
 import config
-from contracts.schemas import EventClip
+from contracts.schemas import EventClip, ReframeGeometry, TrackedBoxSample, TrackedDetection
 from pipelines import reframe
 
 logger = logging.getLogger(__name__)
+
+_clip_locks: "WeakValueDictionary[str, asyncio.Lock]" = WeakValueDictionary()
+
+
+def clip_files_lock(clip_id: str) -> asyncio.Lock:
+    """Hold this while writing or reading {clip_id}_clean.mp4: two jobs writing it at once leave a broken video."""
+    lock = _clip_locks.get(clip_id)
+    if lock is None:
+        lock = _clip_locks[clip_id] = asyncio.Lock()
+    return lock
+
 
 FONT_PATH = config.WORKER_DIR / "assets" / "font.ttf"
 
@@ -298,16 +310,19 @@ def write_clean_meta(
     end_sec: float,
     aspect_ratio: str,
     reframe_method: str,
+    reframe_geometry: Optional[ReframeGeometry] = None,
 ) -> Path:
     """Persist sidecar metadata next to {clip_id}_clean.mp4 for exact trim/aspect re-cut detection."""
     meta_path = clean_meta_path(clean_clip_path)
     meta_path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
+    payload: Dict[str, Any] = {
         "startSec": round(float(start_sec), 3),
         "endSec": round(float(end_sec), 3),
         "aspectRatio": str(aspect_ratio),
         "reframe": str(reframe_method),
     }
+    if reframe_geometry is not None:
+        payload["reframeGeometry"] = reframe_geometry.model_dump(mode="json")
     meta_path.write_text(json.dumps(payload), encoding="utf-8")
     return meta_path
 
@@ -325,6 +340,11 @@ def read_clean_meta(clean_clip_path: Path) -> Optional[Dict[str, Any]]:
 
 async def render_clip(req) -> EventClip:
     """Handle POST /render-clip: re-render edited hook/trim/aspect cleanly from _clean.mp4 or source footage."""
+    async with clip_files_lock(req.clip.id):
+        return await _render_clip(req)
+
+
+async def _render_clip(req) -> EventClip:
     settings = config.get_settings()
     clips_dir = settings.uploads_dir / "clips"
     clips_dir.mkdir(parents=True, exist_ok=True)
@@ -362,6 +382,13 @@ async def render_clip(req) -> EventClip:
                 needs_clean_render = True
 
     reframe_method = str(meta.get("reframe") or clip.reframe) if meta else clip.reframe
+    reframe_geometry: Optional[ReframeGeometry] = clip.reframeGeometry
+    if reframe_geometry is None and meta and isinstance(meta.get("reframeGeometry"), dict):
+        try:
+            reframe_geometry = ReframeGeometry.model_validate(meta["reframeGeometry"])
+        except Exception:
+            reframe_geometry = None
+
     if needs_clean_render:
         if not footage_path.exists():
             raise FileNotFoundError(f"Source footage not found for render-clip: {footage_path}")
@@ -381,7 +408,15 @@ async def render_clip(req) -> EventClip:
             has_audio=has_audio,
         )
         reframe_method = plan.method
-        write_clean_meta(clean_path, clip.startSec, clip.endSec, clip.aspectRatio, reframe_method)
+        reframe_geometry = plan.geometry
+        write_clean_meta(
+            clean_path,
+            clip.startSec,
+            clip.endSec,
+            clip.aspectRatio,
+            reframe_method,
+            reframe_geometry=reframe_geometry,
+        )
 
     cleaned_hook = (clip.hookText or "").strip() or None
     out_path = clips_dir / f"{clip.id}_v{uuid.uuid4().hex[:8]}.mp4"
@@ -395,6 +430,7 @@ async def render_clip(req) -> EventClip:
             "clipUrl": config.to_media_url(out_path),
             "reframe": reframe_method,
             "hookText": cleaned_hook,
+            "reframeGeometry": reframe_geometry,
         }
     )
 
@@ -440,25 +476,41 @@ def _box_center_dist(a: Tuple[int, int, int, int], b: Tuple[int, int, int, int])
     return math.hypot(acx - bcx, acy - bcy)
 
 
-def interpolate_tracked_boxes(
-    keyframe_detections: Sequence[Tuple[float, Sequence[Any]]],
-    duration_sec: float,
-    fps: float = 20.0,
-    max_gap_sec: float = 1.6,
-) -> List[Tuple[float, float, List[TrackedBoxFrame]]]:
-    """Associate detections across 1Hz keyframes into per-brand tracks and linearly interpolate at fps."""
-    if duration_sec <= 0 or not keyframe_detections:
-        return []
+def _matches_banned_competitor(label: str, banned_norms: Sequence[str]) -> bool:
+    norm_lbl = _norm_track_label(label)
+    if not norm_lbl:
+        return False
+    tokens = [tok for tok in re.findall(r"[a-z0-9]+", (label or "").lower()) if tok]
+    for comp in banned_norms:
+        if not comp:
+            continue
+        if norm_lbl == comp or comp in tokens or (len(comp) >= 4 and (comp in norm_lbl or norm_lbl in comp)):
+            return True
+    return False
 
+
+def _associate_tracks(
+    keyframe_detections: Sequence[Tuple[float, Sequence[Any]]],
+    max_gap_sec: float = 1.6,
+    duration_sec: Optional[float] = None,
+) -> Tuple[
+    List[Tuple[float, List[Tuple[int, str, float, Tuple[int, int, int, int], bool]]]],
+    Dict[int, List[Tuple[float, str, float, Tuple[int, int, int, int], bool]]],
+]:
+    """Associate detections across keyframes into persistent trackIds by normalized label + nearest center."""
     parsed_kfs: List[Tuple[float, List[Tuple[str, float, Tuple[int, int, int, int], bool]]]] = []
     for t_sec, dets in sorted(keyframe_detections, key=lambda item: float(item[0])):
-        t_clamped = max(0.0, min(duration_sec, float(t_sec)))
+        t_val = float(t_sec)
+        if duration_sec is not None:
+            t_val = max(0.0, min(duration_sec, t_val))
+        else:
+            t_val = max(0.0, t_val)
         clean_dets = [u for d in dets if (u := _unpack_detection(d)) is not None]
-        parsed_kfs.append((t_clamped, clean_dets))
+        parsed_kfs.append((t_val, clean_dets))
 
-    # Assign persistent track_ids across consecutive keyframes by normalized label + nearest center
     next_track_id = 1
     tracks: Dict[int, List[Tuple[float, str, float, Tuple[int, int, int, int], bool]]] = {}
+    associated_kfs: List[Tuple[float, List[Tuple[int, str, float, Tuple[int, int, int, int], bool]]]] = []
     prev_track_ids: List[int] = []
     prev_t: Optional[float] = None
     prev_dets: List[Tuple[str, float, Tuple[int, int, int, int], bool]] = []
@@ -485,16 +537,89 @@ def interpolate_tracked_boxes(
                 used_prev.add(pi)
                 used_cur.add(ci)
 
+        kf_items: List[Tuple[int, str, float, Tuple[int, int, int, int], bool]] = []
         for ci, (lbl, conf, box, comp) in enumerate(cur_dets):
             if cur_track_ids[ci] == -1:
                 cur_track_ids[ci] = next_track_id
                 next_track_id += 1
             tid = cur_track_ids[ci]
             tracks.setdefault(tid, []).append((cur_t, lbl, conf, box, comp))
+            kf_items.append((tid, lbl, conf, box, comp))
 
+        associated_kfs.append((cur_t, kf_items))
         prev_t = cur_t
         prev_dets = cur_dets
         prev_track_ids = cur_track_ids
+
+    return associated_kfs, tracks
+
+
+def build_tracked_box_samples(
+    keyframe_detections: Sequence[Tuple[float, Sequence[Any]]],
+    banned_competitors: Optional[Sequence[str]] = None,
+    max_gap_sec: float = 2.6,
+) -> List[TrackedBoxSample]:
+    """Build contract TrackedBoxSample list with persistent trackIds and competitor flags."""
+    if not keyframe_detections:
+        return []
+    banned_norms = [n for raw in (banned_competitors or ()) if (n := _norm_track_label(str(raw)))]
+    # Normalize competitor flag first so track association groups competitor detections consistently
+    normalized_kfs: List[Tuple[float, List[Dict[str, Any]]]] = []
+    for t_sec, dets in keyframe_detections:
+        items: List[Dict[str, Any]] = []
+        for det in dets:
+            unpacked = _unpack_detection(det)
+            if unpacked is None:
+                continue
+            lbl, conf, box, is_comp = unpacked
+            items.append(
+                {
+                    "label": lbl,
+                    "confidence": conf,
+                    "box2d": box,
+                    "isCompetitor": bool(is_comp or _matches_banned_competitor(lbl, banned_norms)),
+                }
+            )
+        if items:
+            normalized_kfs.append((float(t_sec), items))
+
+    if not normalized_kfs:
+        return []
+
+    associated_kfs, _ = _associate_tracks(normalized_kfs, max_gap_sec=max_gap_sec)
+    samples: List[TrackedBoxSample] = []
+    for t_val, kf_items in associated_kfs:
+        if not kf_items:
+            continue
+        dets_out = [
+            TrackedDetection(
+                trackId=tid,
+                label=lbl,
+                isCompetitor=comp,
+                confidence=round(conf, 3),
+                box2d=box,
+                screenAreaPct=max(
+                    0.0,
+                    min(100.0, round(((box[2] - box[0]) * (box[3] - box[1])) / 1_000_000.0 * 100.0, 2)),
+                ),
+            )
+            for tid, lbl, conf, box, comp in kf_items
+        ]
+        samples.append(TrackedBoxSample(tSec=round(t_val, 3), detections=dets_out))
+    return samples
+
+
+def interpolate_tracked_boxes(
+    keyframe_detections: Sequence[Tuple[float, Sequence[Any]]],
+    duration_sec: float,
+    fps: float = 20.0,
+    max_gap_sec: float = 1.6,
+) -> List[Tuple[float, float, List[TrackedBoxFrame]]]:
+    """Associate detections across 1Hz keyframes into per-brand tracks and linearly interpolate at fps."""
+    if duration_sec <= 0 or not keyframe_detections:
+        return []
+
+    _, tracks = _associate_tracks(keyframe_detections, max_gap_sec=max_gap_sec, duration_sec=duration_sec)
 
     if not tracks:
         return []

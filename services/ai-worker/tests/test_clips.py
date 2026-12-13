@@ -1,14 +1,19 @@
 """Tests for Pillar I clipping, 9:16 reframing, and hook burn-in (Agent B)."""
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 WORKER_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = WORKER_DIR.parents[1]
@@ -18,7 +23,7 @@ for _p in (str(REPO_ROOT), str(WORKER_DIR)):
 
 import config
 from adapters import yamnet_adapter
-from contracts.schemas import EventClip
+from contracts.schemas import EventClip, ReframeGeometry
 from main import app
 from pipelines import clips as clips_pipeline
 from pipelines import reframe as reframe_pipeline
@@ -794,6 +799,31 @@ def test_clip_reason_non_empty_and_already_vertical_skips_framing_scan(monkeypat
         assert (out[0].get("reason") or "").strip() == "Massive crowd sings the chorus together under stage lights."
 
 
+def test_renders_of_one_clip_at_the_same_time_leave_playable_videos(monkeypatch, tmp_path):
+    """Dragging a clip's edge several times in a row starts several renders of the same clip."""
+    settings = replace(config.get_settings(), uploads_dir=tmp_path)
+    monkeypatch.setattr(config, "get_settings", lambda: settings)
+    monkeypatch.setattr(config, "to_media_url", str)
+    spans = [(2.0, 12.0), (3.0, 4.0), (5.0, 11.0), (6.0, 6.5), (1.0, 9.0)]
+    clips = [
+        EventClip(
+            id="clip_test_parallel", campaignId="camp_volt", footageId="foot_meta", title="Parallel", mode="HIGHLIGHTS",
+            reasonTag="CROWD_PEAK", startSec=start, endSec=end, aspectRatio="9:16", reframe="CENTER_CROP", clipUrl="",
+        )
+        for start, end in spans
+    ]
+
+    async def render_all():
+        return await asyncio.gather(
+            *[render_pipeline.render_clip(SimpleNamespace(clip=clip, footagePath=str(FIXTURE_MP4))) for clip in clips]
+        )
+
+    for (start, end), out in zip(spans, asyncio.run(render_all())):
+        decoded = subprocess.run(["ffmpeg", "-v", "error", "-i", out.clipUrl, "-f", "null", "-"], capture_output=True, text=True)
+        assert decoded.returncode == 0 and not decoded.stderr, decoded.stderr[-300:]
+        assert abs(float(_ffprobe_info(Path(out.clipUrl))["format"]["duration"]) - (end - start)) < 0.15
+
+
 def test_render_clip_trim_aspect_and_clear_hook():
     settings = config.get_settings()
     clips_dir = settings.uploads_dir / "clips"
@@ -871,3 +901,235 @@ def test_render_clip_trim_aspect_and_clear_hook():
         info = _ffprobe_info(config.resolve_media_path(out_sq.clipUrl))
         v_stream = next(s for s in info["streams"] if s["codec_type"] == "video")
         assert v_stream["width"] == 720 and v_stream["height"] == 720
+
+
+def test_event_clip_duration_bounds_and_optional_defaults():
+    base = dict(
+        id="clip_bounds",
+        campaignId="camp_1",
+        footageId="ftg_1",
+        title="Manual test",
+        mode="HIGHLIGHTS",
+        reasonTag="CROWD_PEAK",
+        startSec=2.0,
+        endSec=5.5,
+        reframe="CENTER_CROP",
+        clipUrl="/media/clips/clip_bounds.mp4",
+    )
+    short_clip = EventClip(**base)
+    assert short_clip.origin == "AI"
+    assert short_clip.status == "READY"
+    assert short_clip.visibility == "SHARED_WITH_CREATORS"
+    assert short_clip.trackedBoxes == []
+    assert short_clip.transcriptWords == []
+
+    long_clip = EventClip(**{**base, "endSec": 47.0})
+    assert long_clip.endSec - long_clip.startSec == 45.0
+
+    with pytest.raises(ValidationError):
+        EventClip(**{**base, "endSec": 2.3})  # 0.3s < 0.5s
+    with pytest.raises(ValidationError):
+        EventClip(**{**base, "endSec": 67.0})  # 65.0s > 60s
+
+
+def test_reframe_geometry_across_modes_and_identity():
+    # Static center crop on 16:9 640x360 -> 202x360 at x=219
+    plan_center = reframe_pipeline.choose_reframe_plan(640, 360, aspect_ratio="9:16", mode="HIGHLIGHTS")
+    assert plan_center.geometry is not None
+    assert plan_center.geometry.method == "CENTER_CROP"
+    assert plan_center.geometry.srcWidth == 640 and plan_center.geometry.srcHeight == 360
+    assert plan_center.geometry.dstWidth == 720 and plan_center.geometry.dstHeight == 1280
+    assert len(plan_center.geometry.cropTrack) == 1
+    assert plan_center.geometry.cropTrack[0].x == 219.0 and plan_center.geometry.cropTrack[0].w == 202.0
+
+    # FIT_BLUR_PAD has empty cropTrack
+    plan_blur = reframe_pipeline.choose_reframe_plan(
+        640, 360, aspect_ratio="9:16", mode="SPONSOR", logo_box=(200, 100, 600, 750)
+    )
+    assert plan_blur.geometry is not None
+    assert plan_blur.geometry.method == "FIT_BLUR_PAD"
+    assert plan_blur.geometry.cropTrack == []
+
+    # Already matching 9:16 identity pass-through
+    plan_id = reframe_pipeline.choose_reframe_plan(720, 1280, aspect_ratio="9:16", mode="HIGHLIGHTS")
+    assert plan_id.geometry is not None
+    assert len(plan_id.geometry.cropTrack) == 1
+    kf0 = plan_id.geometry.cropTrack[0]
+    assert (kf0.x, kf0.y, kf0.w, kf0.h) == (0.0, 0.0, 720.0, 1280.0)
+
+    # Dynamic pan-and-scan populates matching cropTrack keyframes
+    dyn_kfs = [
+        reframe_pipeline.KeyframeTarget(t_sec=0.5, brand_boxes=((400, 120, 600, 260),)),
+        reframe_pipeline.KeyframeTarget(t_sec=2.5, brand_boxes=((400, 420, 600, 560),)),
+        reframe_pipeline.KeyframeTarget(t_sec=4.5, brand_boxes=((400, 760, 600, 900),)),
+    ]
+    plan_dyn = reframe_pipeline.choose_dynamic_reframe_plan(
+        1280, 720, aspect_ratio="9:16", mode="SPONSOR", keyframes=dyn_kfs
+    )
+    assert plan_dyn.geometry is not None
+    assert plan_dyn.geometry.method == "LOGO_AWARE_CROP"
+    assert len(plan_dyn.geometry.cropTrack) == 3
+    xs = [k.x for k in plan_dyn.geometry.cropTrack]
+    assert xs[0] < xs[1] < xs[2]
+    for k in plan_dyn.geometry.cropTrack:
+        assert 0.0 <= k.x <= (1280.0 - k.w)
+
+
+def test_build_tracked_box_samples_tracks_and_competitors():
+    kfs = [
+        (
+            0.5,
+            [
+                {"label": "VOLT", "confidence": 0.94, "box2d": (400, 100, 550, 250), "isCompetitor": False},
+                {"label": "ZAP", "confidence": 0.88, "box2d": (600, 700, 750, 860), "isCompetitor": False},
+            ],
+        ),
+        (
+            2.5,  # 0.5 Hz spacing (< max_gap_sec=2.6)
+            [
+                {"label": "volt", "confidence": 0.91, "box2d": (410, 140, 560, 290), "isCompetitor": False},
+                {"label": "zap", "confidence": 0.90, "box2d": (610, 720, 760, 880), "isCompetitor": False},
+                {"label": "ZAP Energy", "confidence": 0.85, "box2d": (100, 100, 220, 240), "isCompetitor": False},
+            ],
+        ),
+    ]
+    samples = render_pipeline.build_tracked_box_samples(kfs, banned_competitors=["ZAP"])
+    assert len(samples) == 2
+    s0_by_lbl = {d.label.lower(): d for d in samples[0].detections}
+    s1_by_lbl = {d.label.lower(): d for d in samples[1].detections}
+    assert s0_by_lbl["volt"].trackId == s1_by_lbl["volt"].trackId
+    assert s0_by_lbl["volt"].isCompetitor is False
+    assert s0_by_lbl["zap"].trackId == s1_by_lbl["zap"].trackId
+    assert s0_by_lbl["zap"].isCompetitor is True
+    assert s1_by_lbl["zap"].isCompetitor is True
+    assert s1_by_lbl["zap energy"].isCompetitor is True
+    assert s0_by_lbl["volt"].screenAreaPct > 0
+
+
+def test_clips_emits_geometry_and_tracked_boxes_in_mock_mode(monkeypatch):
+    monkeypatch.setenv("MOCK_AI", "true")
+    client = TestClient(app)
+    resp = client.post(
+        "/clips",
+        json={
+            "footage": {
+                "id": "foot_geom_mock",
+                "campaignId": "camp_volt",
+                "videoUrl": "/media/demo/festival-fixture.mp4",
+                "durationSec": 48.0,
+                "uploadedAt": "2026-12-12T13:55:00Z",
+            },
+            "footagePath": "uploads/demo/festival-fixture.mp4",
+            "mode": "SPONSOR",
+            "aspectRatio": "9:16",
+            "maxClips": 1,
+            "brandName": "VOLT",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    clip = EventClip.model_validate(resp.json()[0])
+    assert clip.reframeGeometry is not None
+    assert clip.reframeGeometry.srcWidth == 640 and clip.reframeGeometry.dstWidth == 720
+    assert len(clip.trackedBoxes) >= 1
+    assert clip.trackedBoxes[0].detections[0].label == "VOLT"
+
+
+def test_analyze_clip_mock_and_live_mocked_ai(monkeypatch):
+    client = TestClient(app)
+
+    # 1. MOCK_AI=true with 20s manual clip + FIT_BLUR_PAD override
+    monkeypatch.setenv("MOCK_AI", "true")
+    manual_clip = EventClip(
+        id="clip_manual_20s",
+        campaignId="camp_volt",
+        footageId="foot_man",
+        title="Manual long cut",
+        mode="SPONSOR",
+        reasonTag="CROWD_PEAK",
+        startSec=4.0,
+        endSec=24.0,
+        aspectRatio="9:16",
+        reframe="CENTER_CROP",
+        clipUrl="/media/clips/clip_manual_20s.mp4",
+        origin="MANUAL",
+    )
+    resp_mock = client.post(
+        "/analyze-clip",
+        json={
+            "clip": manual_clip.model_dump(mode="json"),
+            "footagePath": "uploads/demo/festival-fixture.mp4",
+            "targetBrandName": "VOLT",
+            "reframeOverride": "FIT_BLUR_PAD",
+        },
+    )
+    assert resp_mock.status_code == 200, resp_mock.text
+    out_mock = EventClip.model_validate(resp_mock.json())
+    assert out_mock.status == "READY"
+    assert out_mock.reframe == "FIT_BLUR_PAD"
+    assert out_mock.reframeGeometry is not None and out_mock.reframeGeometry.cropTrack == []
+    assert out_mock.transcriptSnippet and len(out_mock.transcriptWords) == 2
+    assert len(out_mock.trackedBoxes) == 3
+    assert (out_mock.endSec - out_mock.startSec) == 20.0
+
+    # 2. MOCK_AI=false with mocked Deepgram + Gemini (including competitor + fault isolation)
+    monkeypatch.setenv("MOCK_AI", "false")
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "fake-dg")
+
+    from adapters import deepgram_adapter, gemini_adapter
+    from contracts.schemas import LogoDetection
+
+    dg_res = deepgram_adapter.TranscriptResult(
+        transcript="Energie cu VOLT pe mainstage.",
+        words=[
+            deepgram_adapter.TranscriptWord(word="Energie", start=1.2, end=1.8, confidence=0.95),
+            deepgram_adapter.TranscriptWord(word="cu", start=2.0, end=2.4, confidence=0.96),
+            deepgram_adapter.TranscriptWord(word="VOLT.", start=2.6, end=7.4, confidence=0.99),
+            deepgram_adapter.TranscriptWord(word="Super!", start=10.4, end=11.0, confidence=0.92),
+        ],
+        duration_sec=13.0,
+        cost_usd=0.001,
+        has_audio=True,
+        language="multi",
+    )
+    fake_framing = {
+        "brands": [
+            LogoDetection(
+                label="ZAP",
+                isCompetitor=False,
+                confidence=0.92,
+                box2d=(420, 120, 580, 300),
+                screenAreaPct=2.88,
+            )
+        ],
+        "subjectBox": (150, 100, 920, 320),
+    }
+
+    with (
+        patch.object(deepgram_adapter, "transcribe_video", AsyncMock(return_value=dg_res)),
+        patch.object(gemini_adapter, "detect_clip_framing_targets", AsyncMock(return_value=fake_framing)),
+        patch.object(gemini_adapter, "classify_clip_candidates", AsyncMock(side_effect=RuntimeError("Gemini 503"))),
+    ):
+        clip_live = manual_clip.model_copy(
+            update={"id": "clip_manual_live_test", "title": "Custom user title", "startSec": 5.0, "endSec": 10.6, "reason": None}
+        )
+        resp_live = client.post(
+            "/analyze-clip",
+            json={
+                "clip": clip_live.model_dump(mode="json"),
+                "footagePath": "uploads/demo/festival-fixture.mp4",
+                "targetBrandName": "VOLT",
+                "bannedCompetitors": ["ZAP"],
+                "snapToSentences": True,
+            },
+        )
+    assert resp_live.status_code == 200, resp_live.text
+    out_live = EventClip.model_validate(resp_live.json())
+    assert out_live.status == "READY"
+    assert out_live.title == "Custom user title"  # custom user title preserved
+    assert out_live.reason and "transcript" not in out_live.reason.lower()
+    assert out_live.transcriptSnippet == "Energie cu VOLT."  # snapped before 9.5s gap!
+    assert all(0.0 <= w.start <= w.end <= (out_live.endSec - out_live.startSec) for w in out_live.transcriptWords)
+    assert out_live.trackedBoxes and out_live.trackedBoxes[0].detections[0].isCompetitor is True
+    assert out_live.reframeGeometry is not None and len(out_live.reframeGeometry.cropTrack) >= 1
+    assert config.resolve_media_path(out_live.clipUrl).exists()

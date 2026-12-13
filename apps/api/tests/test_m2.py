@@ -174,7 +174,7 @@ def test_clips_from_worker_and_hook_edit(tmp_path, monkeypatch):
             body = {**json["clip"], "clipUrl": "/media/clips/w1-v2.mp4"}
         return httpx.Response(200, json=body, request=httpx.Request("POST", url))
     monkeypatch.setattr(worker.httpx, "post", fake_worker)
-    footage_id = upload_footage(client).json()["id"]
+    footage_id = upload_footage(client, seconds=80.0).json()["id"]
     clips = client.post(f"/footage/{footage_id}/clips", headers=auth(client, "usr_brand_volt"), json={"mode": "SPONSOR"}).json()
     sent = calls[0][1]
     assert calls[0][0] == "clips" and sent["brandName"] == "VOLT"
@@ -189,8 +189,12 @@ def test_clips_from_worker_and_hook_edit(tmp_path, monkeypatch):
     edited = client.patch(f"/clips/{clip_id}", headers=auth(client, "usr_brand_volt"), json={"hookText": "Wait for it"}).json()
     assert edited["hookText"] == "Wait for it" and edited["clipUrl"] == "/media/clips/w1-v2.mp4"
     EventClip.model_validate(edited)
-    too_long = client.patch(f"/clips/{clip_id}", headers=auth(client, "usr_brand_volt"), json={"endSec": 40})
+    extended = client.patch(f"/clips/{clip_id}", headers=auth(client, "usr_brand_volt"), json={"endSec": 40, "reanalyze": False})
+    assert extended.status_code == 200 and extended.json()["endSec"] == 40
+    too_long = client.patch(f"/clips/{clip_id}", headers=auth(client, "usr_brand_volt"), json={"endSec": 75})
     assert too_long.status_code == 422
+    too_short = client.patch(f"/clips/{clip_id}", headers=auth(client, "usr_brand_volt"), json={"endSec": 10.2})
+    assert too_short.status_code == 422
     assert client.patch(f"/clips/{clip_id}", headers=auth(client, "usr_brand_nordic"), json={"hookText": "x"}).status_code == 403
 
 
@@ -244,3 +248,143 @@ def test_clips_say_which_phrase_they_were_cut_for(app_client):
     too_long = client.post(f"/footage/{other}/clips", headers=auth(client, "usr_brand_volt"),
                            json={"mode": "HIGHLIGHTS", "phrase": "x" * 81})
     assert too_long.status_code == 422
+
+
+def test_clip_studio_manual_analyze_visibility_routing_and_cleanup(tmp_path, monkeypatch):
+    client, app = make(tmp_path, worker_mode="worker")
+    put_demo_clips(app)
+    owner = auth(client, "usr_brand_volt")
+    inf = auth(client, "usr_inf_andrei")
+    other_brand = auth(client, "usr_brand_nordic")
+    calls = []
+    fail_analyze = False
+
+    def fake_worker(url, json, timeout):
+        route = url.rsplit("/", 1)[-1]
+        calls.append((route, json))
+        if route == "clips":
+            f = json["footage"]
+            return httpx.Response(200, json=[{
+                "id": "ai1", "campaignId": f["campaignId"], "footageId": f["id"], "title": "AI Pick",
+                "mode": json["mode"], "reasonTag": "CROWD_PEAK", "startSec": 2, "endSec": 12,
+                "aspectRatio": json["aspectRatio"], "reframe": "CENTER_CROP",
+                "clipUrl": str(app.state.settings.uploads_dir / "clips" / "ai1.mp4"),
+            }], request=httpx.Request("POST", url))
+        if route == "analyze-clip":
+            if fail_analyze:
+                raise httpx.ConnectError("worker down")
+            clip = json["clip"]
+            cid = clip["id"]
+            return httpx.Response(200, json={
+                **clip,
+                "reasonTag": "SPONSOR_VISIBLE",
+                "reason": "VOLT can held up clearly while crowd cheers",
+                "transcriptSnippet": "Grab a cold VOLT now",
+                "transcriptWords": [{"word": "VOLT", "start": 1.2, "end": 1.6, "confidence": 0.98}],
+                "trackedBoxes": [{"tSec": 0.0, "detections": [
+                    {"trackId": 1, "label": "VOLT", "isCompetitor": False, "confidence": 0.97,
+                     "box2d": [200, 300, 450, 460], "screenAreaPct": 4.0}
+                ]}],
+                "reframe": "LOGO_AWARE_CROP",
+                "reframeGeometry": {"srcWidth": 1920, "srcHeight": 1080, "dstWidth": 720, "dstHeight": 1280,
+                                    "method": "LOGO_AWARE_CROP",
+                                    "cropTrack": [{"tSec": 0.0, "x": 400.0, "y": 0.0, "w": 607.5, "h": 1080.0}]},
+                "clipUrl": f"/media/clips/{cid}_v1.mp4",
+            }, request=httpx.Request("POST", url))
+        return httpx.Response(200, json={
+            **json["clip"],
+            "clipUrl": f"/media/clips/{json['clip']['id']}_v2.mp4",
+            "reframe": "FIT_BLUR_PAD" if json["clip"]["aspectRatio"] != "9:16" else "CENTER_CROP",
+        }, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(worker.httpx, "post", fake_worker)
+    footage_id = upload_footage(client, seconds=48.0).json()["id"]
+
+    # Invalid manual clip bounds -> 422
+    assert client.post(f"/footage/{footage_id}/clips/manual", headers=owner,
+                       json={"startSec": 10, "endSec": 10.2}).status_code == 422
+    assert client.post(f"/footage/{footage_id}/clips/manual", headers=owner,
+                       json={"startSec": 5, "endSec": 60}).status_code == 422
+
+    # 1. Create manual clip -> 201 ANALYZING, PRIVATE_BRAND, completes background /analyze-clip -> READY
+    created = client.post(f"/footage/{footage_id}/clips/manual", headers=owner,
+                          json={"startSec": 5, "endSec": 20, "title": "Stage shoutout", "mode": "HIGHLIGHTS"})
+    assert created.status_code == 201
+    manual_id = created.json()["id"]
+    assert created.json()["origin"] == "MANUAL" and created.json()["visibility"] == "PRIVATE_BRAND"
+    assert created.json()["status"] == "ANALYZING"
+    assert calls[-1][0] == "analyze-clip" and calls[-1][1]["targetBrandName"] == "VOLT"
+    assert calls[-1][1]["sponsorLogoPath"] == str(app.state.settings.uploads_dir / "demo" / "volt.png")
+
+    # Background task completed: owner sees READY + trackedBoxes, influencer does NOT see PRIVATE_BRAND, other brand -> 403
+    brand_list = client.get(f"/campaigns/{EVENT}/clips", headers=owner).json()
+    manual = next(c for c in brand_list if c["id"] == manual_id)
+    assert manual["status"] == "READY" and manual["transcriptSnippet"] == "Grab a cold VOLT now"
+    assert manual["trackedBoxes"][0]["detections"][0]["label"] == "VOLT"
+    assert manual["reframeGeometry"]["method"] == "LOGO_AWARE_CROP"
+    assert client.get(f"/campaigns/{EVENT}/clips", headers=inf).json() == []
+    assert client.get(f"/campaigns/{EVENT}/clips", headers=other_brand).status_code == 403
+
+    # 2. Re-running AI clips preserves MANUAL clips in same mode
+    ai_clips = client.post(f"/footage/{footage_id}/clips", headers=owner,
+                           json={"mode": "HIGHLIGHTS", "maxClips": 6}).json()
+    assert len(ai_clips) == 1
+    after_ai = client.get(f"/campaigns/{EVENT}/clips", headers=owner).json()
+    assert {c["id"] for c in after_ai} == {manual_id, "ai1"}
+
+    # 3. Smart routing on PATCH /clips/{id}
+    calls_before = len(calls)
+    meta_only = client.patch(f"/clips/{manual_id}", headers=owner, json={"title": "Renamed shoutout"})
+    assert meta_only.status_code == 200 and meta_only.json()["title"] == "Renamed shoutout"
+    assert len(calls) == calls_before  # 0 worker calls for title/reason metadata edit
+
+    hook_only = client.patch(f"/clips/{manual_id}", headers=owner, json={"hookText": "Catch the can"})
+    assert hook_only.status_code == 200 and hook_only.json()["clipUrl"].endswith("_v2.mp4")
+    assert calls[-1][0] == "render-clip"
+
+    aspect_only = client.patch(f"/clips/{manual_id}", headers=owner, json={"aspectRatio": "1:1"})
+    assert aspect_only.status_code == 200 and aspect_only.json()["reframe"] == "FIT_BLUR_PAD"
+    assert calls[-1][0] == "render-clip"
+
+    trim_shift = client.patch(f"/clips/{manual_id}", headers=owner, json={"startSec": 8, "endSec": 26})
+    assert trim_shift.status_code == 200 and trim_shift.json()["status"] == "ANALYZING"
+    assert calls[-1][0] == "analyze-clip"
+
+    # 4. Visibility toggle & influencer filtering
+    shared = client.patch(f"/clips/{manual_id}/visibility", headers=owner,
+                          json={"visibility": "SHARED_WITH_CREATORS"})
+    assert shared.status_code == 200 and shared.json()["visibility"] == "SHARED_WITH_CREATORS"
+    inf_clips = client.get(f"/campaigns/{EVENT}/clips", headers=inf).json()
+    assert {c["id"] for c in inf_clips} == {manual_id, "ai1"}
+
+    # 5. Explicit POST /clips/{id}/analyze + graceful FAILED state keeping clipUrl when worker goes down
+    fail_analyze = True
+    reanalyze = client.post(f"/clips/{manual_id}/analyze", headers=owner, json={"snapToSentences": True})
+    assert reanalyze.status_code == 202 and reanalyze.json()["status"] == "ANALYZING"
+    failed = next(c for c in client.get(f"/campaigns/{EVENT}/clips", headers=owner).json() if c["id"] == manual_id)
+    assert failed["status"] == "FAILED" and failed["clipUrl"].endswith("_v1.mp4")
+    # Influencers must NOT see FAILED clips even when shared
+    assert [c["id"] for c in client.get(f"/campaigns/{EVENT}/clips", headers=inf).json()] == ["ai1"]
+
+    # 6. DELETE /clips/{id} cleans up all render/clean/meta files in uploads/clips without touching footage
+    clips_dir = app.state.settings.uploads_dir / "clips"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    for fname in [f"{manual_id}.mp4", f"{manual_id}_clean.mp4", f"{manual_id}_clean.meta.json", f"{manual_id}_v1.mp4"]:
+        (clips_dir / fname).write_bytes(b"clip")
+    assert client.delete(f"/clips/{manual_id}", headers=owner).status_code == 204
+    for fname in [f"{manual_id}.mp4", f"{manual_id}_clean.mp4", f"{manual_id}_clean.meta.json", f"{manual_id}_v1.mp4"]:
+        assert not (clips_dir / fname).exists()
+
+
+def test_worker_mode_does_not_fallback_to_offline_clips(tmp_path, monkeypatch):
+    client, app = make(tmp_path, worker_mode="worker")
+    put_demo_clips(app)
+    footage_id = upload_footage(client).json()["id"]
+
+    def dead_worker(*_args, **_kwargs):
+        raise httpx.ConnectError("worker unreachable")
+
+    monkeypatch.setattr(worker.httpx, "post", dead_worker)
+    resp = client.post(f"/footage/{footage_id}/clips", headers=auth(client, "usr_brand_volt"), json={"mode": "HIGHLIGHTS"})
+    assert resp.status_code == 503
+    assert resp.json()["error"]["code"] == "WORKER_UNAVAILABLE"

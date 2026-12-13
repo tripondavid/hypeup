@@ -2,29 +2,19 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { Plus, Sparkle, X } from "@phosphor-icons/react";
+import { Plus, Sparkle } from "@phosphor-icons/react";
 import { TAGS, type Tag } from "@contracts/types";
 import { api, type NewCampaign } from "@/lib/api";
 import { cents, eur } from "@/lib/format";
 import { useAction } from "@/lib/hooks";
-import { LogoPreview } from "./logo-preview";
+import { bannerFile } from "./event-list";
+import { draftBudget, MAX_RULES, newDraft, RuleChecks, RuleMoney, RuleName, toRule, type RuleDraft } from "./rule-editor";
 import { useAccount } from "./shell";
 
-const list = (value: string) => [...new Set(value.split(/[,\n]/).map(item => item.trim()).filter(Boolean))];
-const hashtags = (value: string) => [...new Set(value.split(/[\s,]+/).filter(Boolean).map(tag => `#${tag.replace(/^#+/, "")}`).filter(tag => tag.length > 1))];
 function dateIn(days: number) {
   const date = new Date(Date.now() + days * 86_400_000);
   return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
 }
-
-// Every kind of rule the checks support, in the order the form offers them.
-const RULES = {
-  logo: "The logo is visible", mentions: "The brand is mentioned", hashtags: "Required hashtags", phrase: "A phrase is said", product: "A product is shown",
-  disclosure: "The video says it’s for the campaign", sentiment: "No negative tone about the brand", hate: "No hate speech", competitors: "Competitors stay out",
-  views: "Minimum views", engagement: "Minimum engagement",
-};
-type Rule = keyof typeof RULES;
-const ALL_RULES = Object.keys(RULES) as Rule[];
 
 export function EventForm() {
   const router = useRouter();
@@ -35,14 +25,17 @@ export function EventForm() {
   const [audience, setAudience] = useState("");
   const [tags, setTags] = useState<Tag[]>([]);
   const [suggested, setSuggested] = useState<Tag[]>([]);
-  const [videos, setVideos] = useState(3);
-  const [price, setPrice] = useState(100);
   const [logo, setLogo] = useState<File>();
   const [preview, setPreview] = useState("");
-  const [rules, setRules] = useState<Rule[]>(["logo", "mentions", "hashtags", "disclosure", "sentiment", "hate"]);
-  const [logoArea, setLogoArea] = useState(2);
+  const [banner, setBanner] = useState<File>();
+  const [bannerPreview, setBannerPreview] = useState("");
+  const [brandName, setBrandName] = useState(brand);
+  const [rules, setRules] = useState([newDraft(0, brand)]);
   const { busy, message, run } = useAction();
-  const budget = cents((videos || 0) * (price || 0));
+  const budget = cents(rules.reduce((sum, rule) => sum + draftBudget(rule), 0));
+  // Most events have one rule, so its name and the word "rule" only show up once there are more.
+  const several = rules.length > 1;
+  const change = (next: RuleDraft) => setRules(old => old.map(rule => rule.key === next.key ? next : rule));
 
   // Suggestions follow the text, once the brand pauses typing. Failing to suggest never blocks the form.
   useEffect(() => {
@@ -59,6 +52,13 @@ export function EventForm() {
     return () => URL.revokeObjectURL(url);
   }, [logo]);
 
+  useEffect(() => {
+    if (!banner) { setBannerPreview(""); return; }
+    const url = URL.createObjectURL(banner);
+    setBannerPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [banner]);
+
   const open = suggested.filter(tag => !tags.includes(tag));
   const toggle = (tag: Tag) => setTags(old => old.includes(tag) ? old.filter(item => item !== tag) : [...old, tag]);
 
@@ -66,51 +66,24 @@ export function EventForm() {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const text = (name: string) => String(form.get(name) ?? "").trim();
-    const on = (rule: Rule) => rules.includes(rule);
-    const optional = (name: string) => text(name) ? Number(text(name)) : undefined;
     run(async () => {
       if (!logo) throw new Error("Add the brand’s logo.");
       if (!tags.length) throw new Error("Pick at least one tag, so we can suggest influencers.");
-      const [minDurationSec, maxDurationSec] = [Number(text("minDuration")), Number(text("maxDuration"))];
-      if (minDurationSec > maxDurationSec) throw new Error("The shortest video length can’t be more than the longest.");
+      const [first, ...extraRules] = rules.map(rule => toRule(rule, brandName.trim()));
       const maxVideosPerInfluencer = Number(text("perInfluencer"));
-      if (maxVideosPerInfluencer > videos) throw new Error("One influencer can’t have more videos than the whole event.");
-      const engagement = optional("minEngagement");
+      if (maxVideosPerInfluencer > first.maxVideos) throw new Error(`One influencer can’t have more videos than ${several ? `“${first.name}” pays for` : "the whole event"}.`);
       const data: NewCampaign = {
-        title: title.trim(), description: description.trim(), websiteUrl: text("website"), tags, maxVideos: videos, maxVideosPerInfluencer,
+        title: title.trim(), description: description.trim(), websiteUrl: text("website"), tags, maxVideos: first.maxVideos, maxVideosPerInfluencer,
         ...(audience.trim() && { targetAudience: audience.trim() }),
-        payoutPerVideoEur: cents(price), endsAt: new Date(`${text("ends")}T23:59:59`).toISOString(),
-        rules: {
-          targetBrandName: text("brandName"), minBrandMentions: Number(text("mentions")), requireLogoVisibility: on("logo"), minLogoAreaPct: on("logo") ? logoArea : 0,
-          blockNegativeSentiment: on("sentiment"), requireCampaignDisclosure: on("disclosure"), bannedCompetitors: list(text("competitors")),
-          blockHateSpeech: on("hate"), minDurationSec, maxDurationSec, requiredHashtags: hashtags(text("hashtags")),
-          ...(text("phrase") && { requiredSpokenPhrase: text("phrase") }), ...(text("product") && { targetProductName: text("product") }),
-          ...(optional("minViews") && { minViews: optional("minViews") }), ...(engagement && { minEngagementRatio: engagement / 100 }),
-        },
+        payoutPerVideoEur: first.payoutPerVideoEur, endsAt: new Date(`${text("ends")}T23:59:59`).toISOString(),
+        rules: first.rules, ...(several && { ruleName: first.name, extraRules }),
       };
+      const cover = banner && await bannerFile(banner); // before creating, so a broken image stops here
       const created = await api.createCampaign(logo, data);
+      // The event exists now. Without its banner it still has a picture, and the brand can change it on the event's page.
+      if (cover) await api.setCover(created.id, cover).catch(() => undefined);
       router.push(`/brand/events/${created.id}?tab=influencers&created=1`);
     });
-  }
-
-  function fields(rule: Rule) {
-    switch (rule) {
-      case "logo": return <>
-        <div className="size">
-          <input type="range" aria-label="Logo size" min={0.5} max={30} step={0.5} value={logoArea || 0} onChange={event => setLogoArea(event.target.valueAsNumber)} />
-          <label><span className="sr-only">Logo size, % of the screen</span><input type="number" min={0.1} max={100} step={0.1} value={logoArea || ""} onChange={event => setLogoArea(event.target.valueAsNumber)} required /></label>
-          <span className="muted">% of the screen</span>
-        </div>
-        <LogoPreview areaPct={logoArea || 0} logo={preview} />
-      </>;
-      case "mentions": return <label>Times, at least<input type="number" name="mentions" min={1} max={20} defaultValue={1} required /><small>Counted in the speech and the caption.</small></label>;
-      case "hashtags": return <label>Hashtags<input name="hashtags" defaultValue={`#${brand}`} placeholder="#VOLT #NightStage" required /><small>Separate several with spaces.</small></label>;
-      case "phrase": return <label>Phrase<input name="phrase" placeholder="Energia e cu VOLT" required /></label>;
-      case "product": return <label>Product<input name="product" placeholder="VOLT Zero can" required /></label>;
-      case "competitors": return <label>Competitors<input name="competitors" required /><small>Separate several with commas.</small></label>;
-      case "views": return <label>Views, at least<input type="number" name="minViews" min={1} required /><small>Checked on the public post.</small></label>;
-      case "engagement": return <label>Engagement, at least %<input type="number" name="minEngagement" min={0.1} max={100} step="0.1" required /><small>Likes and comments compared with views.</small></label>;
-    }
   }
 
   return <form className="split" onSubmit={submit}>
@@ -125,6 +98,9 @@ export function EventForm() {
           <label style={{ flex: 1 }}>Brand logo<input type="file" accept="image/png,image/jpeg,image/webp" required onChange={event => setLogo(event.target.files?.[0])} />
             <small>Videos are checked against this image.</small></label>
         </div>
+        <label><span>Banner <small>optional</small></span><input type="file" accept="image/png,image/jpeg,image/webp" onChange={event => setBanner(event.target.files?.[0])} />
+          <small>Shown at the top of your event. We pick one if you skip it.</small></label>
+        {bannerPreview && <img className="banner-preview" src={bannerPreview} alt="Banner preview" />}
         <div className="fields">
           <label>Website<input type="url" name="website" defaultValue="https://volt.example" required /></label>
           <label><span>Target audience <small>optional</small></span><input value={audience} onChange={event => setAudience(event.target.value)} placeholder="Students in Bucharest, 18–25" /></label>
@@ -141,35 +117,32 @@ export function EventForm() {
       </section>
 
       <section className="panel stack">
-        <div><h2>Rules for every video</h2><p className="muted">A video has to pass all of them before it’s paid.</p></div>
-        <label>Brand name<input name="brandName" defaultValue={brand} required /></label>
-        <ul className="rule-set">
-          <li><h3>Video length</h3><div className="fields">
-            <label>Shortest, seconds<input type="number" name="minDuration" min={1} max={600} defaultValue={7} required /></label>
-            <label>Longest, seconds<input type="number" name="maxDuration" min={1} max={600} defaultValue={60} required /></label>
-          </div></li>
-          {rules.map(rule => <li key={rule}>
-            <div className="between"><h3>{RULES[rule]}</h3>
-              <button type="button" className="text-button" aria-label={`Remove rule: ${RULES[rule]}`} title="Remove" onClick={() => setRules(rules.filter(item => item !== rule))}><X size={16} aria-hidden /></button></div>
-            {fields(rule)}
-          </li>)}
-        </ul>
-        {rules.length < ALL_RULES.length && <fieldset>
-          <legend>Add a rule</legend>
-          <div className="chips">{ALL_RULES.filter(rule => !rules.includes(rule)).map(rule => <button key={rule} type="button" className="chip suggested" onClick={() => setRules([...rules, rule])}>
-            <Plus size={12} aria-hidden />{RULES[rule]}</button>)}</div>
-        </fieldset>}
+        {several ? <div><h2>Rules</h2><p className="muted">Influencers choose one for each video. The video has to pass all of its checks before it’s paid.</p></div>
+          : <div><h2>Rules for every video</h2><p className="muted">A video has to pass all of them before it’s paid.</p></div>}
+        <label>Brand name<input value={brandName} onChange={event => setBrandName(event.target.value)} required /></label>
+        {!several && <RuleChecks draft={rules[0]} onChange={change} logo={preview} />}
       </section>
+      {several && rules.map((rule, index) => <section key={rule.key} className="panel stack" aria-label={rule.name || `Rule ${index + 1}`}>
+        <div className="between"><h2>{rule.name || `Rule ${index + 1}`}</h2>
+          <button type="button" className="text-button" aria-label={`Remove ${rule.name || `rule ${index + 1}`}`} onClick={() => setRules(rules.filter(item => item !== rule))}>Remove</button></div>
+        <RuleName draft={rule} onChange={change} />
+        <RuleMoney draft={rule} onChange={change} />
+        <p className="muted">Budget for this rule: <strong>{eur(draftBudget(rule))}</strong></p>
+        <RuleChecks draft={rule} onChange={change} logo={preview} />
+      </section>)}
+      {rules.length < MAX_RULES && <div className="add-rule">
+        <button type="button" className="button" onClick={() => setRules([...rules, newDraft(Math.max(...rules.map(rule => rule.key)) + 1, brand)])}><Plus size={16} aria-hidden />Add another rule</button>
+        <p className="muted">For another kind of video, with its own checks and budget.</p>
+      </div>}
     </div>
 
     <section className="panel stack">
       <h2>Budget</h2>
+      {several ? <ul className="rule-budgets">{rules.map((rule, index) => <li key={rule.key}>
+        <span>{rule.name || `Rule ${index + 1}`} <span className="muted">{rule.videos || 0} × {eur(rule.price || 0)}</span></span><strong>{eur(draftBudget(rule))}</strong>
+      </li>)}</ul> : <RuleMoney draft={rules[0]} onChange={change} />}
       <div className="fields">
-        <label>Videos<input type="number" min={1} max={500} value={videos || ""} onChange={event => setVideos(event.target.valueAsNumber)} required /></label>
-        <label>Price per video, €<input type="number" min={1} step="0.01" value={price || ""} onChange={event => setPrice(event.target.valueAsNumber)} required /></label>
-      </div>
-      <div className="fields">
-        <label>Videos per influencer<input type="number" name="perInfluencer" min={1} defaultValue={1} required /></label>
+        <label>Videos per influencer<input type="number" name="perInfluencer" min={1} defaultValue={1} required /><small>The most each one can be paid for{several && ", for each rule"}.</small></label>
         <label>End date<input type="date" name="ends" min={dateIn(1)} defaultValue={dateIn(14)} required /></label>
       </div>
       <div className="held"><div className="figure"><strong>{eur(budget)}</strong><span>held for payouts</span></div></div>

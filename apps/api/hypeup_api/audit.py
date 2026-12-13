@@ -24,7 +24,7 @@ from . import clock, media
 from .config import Settings
 from .metrics import fetch, metrics_rule
 from .payouts import pay_waiting, settle
-from .store import Store
+from .store import Store, for_rule
 
 log = logging.getLogger("hypeup.audit")
 OFFLINE = "offline check"
@@ -158,7 +158,7 @@ def run_audit(store: Store, settings: Settings, submission_id: str, video_path: 
     sub = store.get_submission(submission_id)
     if sub is None:  # the demo data was reset while this audit was queued
         return
-    campaign = store.get_campaign(sub.campaignId)
+    campaign = for_rule(store.get_campaign(sub.campaignId), sub.ruleId)  # checked against the rule it was made for
     handle = store.get_influencer(sub.influencerId).handle
     if not store.set_submission_status(submission_id, "AUDITING", only_from=("PENDING", "AUDITING")):
         return  # already decided (e.g. a second api process resumed the same audit)

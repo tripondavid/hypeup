@@ -17,6 +17,8 @@ build/
 *.wav
 *.sqlite
 *.db
+*.db-wal
+*.db-shm
 tmp/
 uploads/
 .DS_Store

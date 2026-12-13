@@ -142,7 +142,8 @@ def test_1b_the_first_video_to_pass_is_paid_not_the_first_sent(tmp_path):
     offer_id = _accept(client, "inf_andrei_tiktok", "usr_inf_andrei", 100)
     with sqlite3.connect(app.state.settings.database_path) as c:  # two uploads still being checked
         for sid, at in (("sub_early", "2026-12-12T10:00:00Z"), ("sub_late", "2026-12-12T10:05:00Z")):
-            c.execute("INSERT INTO submissions VALUES (?, ?, 'inf_andrei_tiktok', ?, 'TIKTOK', '/media/x.mp4', NULL, "
+            c.execute("INSERT INTO submissions (id, campaign_id, influencer_id, offer_id, platform, video_url, post_url, "
+                  "caption, submitted_at, status, metrics_deadline, payout_status, price_cents) VALUES (?, ?, 'inf_andrei_tiktok', ?, 'TIKTOK', '/media/x.mp4', NULL, "
                       "'VOLT #VOLT #Sunwave #ad', ?, 'AUDITING', NULL, NULL, 10000)", (sid, EVENT, offer_id, at))
     from hypeup_api.audit import run_audit
     run_audit(app.state.store, app.state.settings, "sub_late", "/nonexistent.mp4")   # finishes first
@@ -208,7 +209,8 @@ def test_3b_earlier_end_date_moves_the_views_deadline(tmp_path):
 def test_3c_event_does_not_close_while_a_video_is_being_checked(tmp_path):
     client, app = make(tmp_path)
     with sqlite3.connect(app.state.settings.database_path) as c:
-        c.execute("INSERT INTO submissions VALUES ('sub_busy', ?, 'inf_andrei_tiktok', NULL, 'TIKTOK', '/media/x.mp4', NULL,"
+        c.execute("INSERT INTO submissions (id, campaign_id, influencer_id, offer_id, platform, video_url, post_url, "
+                  "caption, submitted_at, status, metrics_deadline, payout_status, price_cents) VALUES ('sub_busy', ?, 'inf_andrei_tiktok', NULL, 'TIKTOK', '/media/x.mp4', NULL,"
                   " 'c', '2026-12-12T10:00:00Z', 'AUDITING', NULL, NULL, 10000)", (EVENT,))
     busy = client.post(f"/campaigns/{EVENT}/close", headers=auth(client, "usr_brand_volt"))
     assert busy.status_code == 409 and busy.json()["error"]["code"] == "AUDIT_IN_PROGRESS"

@@ -52,10 +52,10 @@ function Gate() {
 
   function open(account: { user: User }) {
     writeSession({ token: "", user: account.user, clerk: true });
-    router.push(account.user.role === "BRAND" ? "/brand" : "/influencer");
+    router.push(account.user.role === "BRAND" ? "/brand" : account.user.role === "ADMIN" ? "/admin" : "/influencer");
   }
 
-  async function finish(role: AccountRole) {
+  async function finish(role: "BRAND" | "INFLUENCER") {  // sign-up never creates team (ADMIN) accounts
     setBusy(true);
     setProblem("");
     try {

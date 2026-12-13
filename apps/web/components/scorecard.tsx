@@ -8,6 +8,7 @@ import { SharePanel } from "./publish";
 import { CheckCircle, CircleDashed, CircleNotch, Clock, MinusCircle, Warning, XCircle } from "@phosphor-icons/react";
 import { RULE_KEYS, type AccountRole, type AuditedFrame, type AuditScorecard, type Submission } from "@contracts/types";
 import { api, isMock } from "@/lib/api";
+import { eventRules, ruleOf } from "@/lib/event-rules";
 import { clock, count, eur, isChecking, percent, PLATFORM, RULE_NAMES, RULE_RESULT, submissionState } from "@/lib/format";
 import { useAction, useLoad } from "@/lib/hooks";
 import { Badge, Picture, Video, Waiting } from "./ui";
@@ -21,16 +22,17 @@ export function SubmissionScreen({ id, viewer }: { id: string; viewer: AccountRo
   const { data, error, reload } = useLoad(async () => {
     const submission = await api.submission(id);
     if (isChecking(submission.status)) setWatched(true);
-    return { submission, card: await api.scorecard(id) };
+    const [card, event] = await Promise.all([api.scorecard(id), api.campaign(submission.campaignId)]);
+    return { submission, card, rule: eventRules(event).length > 1 ? ruleOf(event, submission.ruleId).name : undefined };
   }, id, 2000);
   if (!data) return <Waiting error={error} retry={reload} />;
-  const { submission, card } = data;
+  const { submission, card, rule } = data;
   return <div className="stack">
     {error && <p className="error" role="status">{error}</p>}
     <Verdict submission={submission} card={card} viewer={viewer} onChange={reload} />
     <div className="split">
       <section className="panel stack">
-        <div className="between"><h2>Rule check</h2>{isMock && <span className="muted">Demo: speech, logo and view results are samples</span>}</div>
+        <div className="between"><h2>Rule check{rule && <span className="muted"> · {rule}</span>}</h2>{isMock && <span className="muted">Demo: speech, logo and view results are samples</span>}</div>
         <Checks card={card} reveal={watched} />
       </section>
       <div className="stack">
@@ -41,14 +43,14 @@ export function SubmissionScreen({ id, viewer }: { id: string; viewer: AccountRo
             && <a className="text-button" href={submission.postUrl} target="_blank" rel="noreferrer">Open the post</a>}</p>
         </section>
         {viewer === "INFLUENCER" && <SharePanel submissionId={submission.id} caption={submission.caption} />}
-        {card && <Evidence card={card} />}
+        {card && <Evidence card={card} viewer={viewer} />}
       </div>
     </div>
   </div>;
 }
 
 function Verdict({ submission, card, viewer, onChange }: { submission: Submission; card: AuditScorecard | null; viewer: AccountRole; onChange: () => void }) {
-  const state = submissionState(submission, viewer);
+  const state = submissionState(submission, viewer === "INFLUENCER" ? "INFLUENCER" : "BRAND");
   const Icon = VERDICT[state.tone];
   return <section className="panel stack" aria-live="polite">
     <div className="between" style={{ flexWrap: "wrap" }}>
@@ -107,7 +109,7 @@ function Review({ submission, onDone }: { submission: Submission; onDone: () => 
       </button>
       <button className="button" disabled={busy} onClick={() => decide(false)}>Reject</button>
     </div>
-    {adding && data?.topUp && <TopUpDialog event={data.event} amount={data.topUp.amount} slots={data.topUp.slots}
+    {adding && data?.topUp && <TopUpDialog event={data.event} amount={data.topUp.amount} slots={data.topUp.slots} ruleId={submission.ruleId}
       onClose={() => setAdding(false)} onDone={reload} />}
     {message && <p className="error" role="alert">{message}</p>}
   </div>;
@@ -127,12 +129,14 @@ function Checks({ card, reveal }: { card: AuditScorecard | null; reveal: boolean
   })}</ul>;
 }
 
-function Evidence({ card }: { card: AuditScorecard }) {
+function Evidence({ card, viewer }: { card: AuditScorecard; viewer: AccountRole }) {
   const { metrics } = card;
+  const frames = viewer === "BRAND" ? card.auditedFrames : [];
+  if (!frames.length && metrics.views === null && !metrics.fraudSuspected && !card.transcript) return null;
   return <section className="panel stack">
-    {card.auditedFrames.length > 0 && <>
+    {frames.length > 0 && <>
       <h2>Frames checked</h2>
-      <div className="frames">{[...card.auditedFrames].sort((a, b) => +!a.detections.length - +!b.detections.length).map(frame => <Frame key={frame.timestampSec} frame={frame} />)}</div>
+      <div className="frames">{[...frames].sort((a, b) => +!a.detections.length - +!b.detections.length).map(frame => <Frame key={frame.timestampSec} frame={frame} />)}</div>
     </>}
     {metrics.views !== null && <dl className="figures">
       <div className="figure"><strong>{count(metrics.views)}</strong><span>views</span></div>

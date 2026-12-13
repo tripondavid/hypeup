@@ -1,0 +1,63 @@
+name: HYPEUP Regression Suite
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      MOCK_AI: "true"
+      WORKER_MODE: "worker"
+      NEXT_PUBLIC_USE_MOCK: "true"
+    steps:
+      - name: Checkout repository
+        # This repo uses git's SHA-256 object format. actions/checkout fetches the commit by its id, which GitHub
+        # can't serve for SHA-256 ids ("couldn't find remote ref"), so fetch the pushed branch or PR ref by name.
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git fetch -q --depth=1 origin "${{ github.ref }}"
+          git checkout -q FETCH_HEAD
+          git log -1 --format='Checked out %H (expected ${{ github.sha }})'
+
+      - name: Install system ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg unzip
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            apps/api/requirements.txt
+            services/ai-worker/requirements.txt
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install apps/api dependencies
+        run: |
+          python3 -m venv apps/api/.venv
+          apps/api/.venv/bin/pip install --upgrade pip
+          apps/api/.venv/bin/pip install -r apps/api/requirements.txt
+
+      - name: Install services/ai-worker dependencies
+        run: |
+          python3 -m venv services/ai-worker/.venv
+          services/ai-worker/.venv/bin/pip install --upgrade pip
+          services/ai-worker/.venv/bin/pip install -r services/ai-worker/requirements.txt
+
+      - name: Install apps/web dependencies
+        working-directory: apps/web
+        run: npm ci
+
+      - name: Run full HYPEUP regression suite
+        run: ./scripts/regression.sh

@@ -33,7 +33,7 @@ def auth_config(request: Request) -> dict:
     """What the web app may offer: Clerk sign-in, demo accounts, or both."""
     from . import clerk
     settings = request.app.state.settings
-    return {"clerk": clerk.enabled(settings), "demoLogin": settings.demo_login}
+    return {"clerk": clerk.enabled(settings), "demoLogin": settings.demo_login, "syntheticDemo": settings.synthetic_demo}
 
 
 @router.post("/auth/onboard", response_model=OnboardingAnswer, response_model_exclude_none=True, status_code=201)

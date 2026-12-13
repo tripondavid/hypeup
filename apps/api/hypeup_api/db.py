@@ -16,6 +16,12 @@ CREATE TABLE IF NOT EXISTS users (
   email TEXT,
   avatar_url TEXT
 );
+-- HypeUp team accounts (role ADMIN): their own table, so the users role CHECK stays as it is on existing databases.
+CREATE TABLE IF NOT EXISTS team_users (
+  id TEXT PRIMARY KEY,
+  display_name TEXT NOT NULL
+);
+INSERT OR IGNORE INTO team_users VALUES ('usr_team_hypeup', 'HypeUp team');
 CREATE TABLE IF NOT EXISTS influencers (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id),
@@ -50,6 +56,23 @@ CREATE TABLE IF NOT EXISTS campaigns (
   rules TEXT NOT NULL,                 -- JSON CampaignRules
   created_at TEXT NOT NULL,
   ends_at TEXT NOT NULL,
+  rule_name TEXT,                      -- max_videos, payout_per_video_cents and rules are the first rule's; its name
+  cover_url TEXT,
+  CHECK (escrow_remaining_cents BETWEEN 0 AND budget_cents),
+  CHECK (committed_cents BETWEEN 0 AND escrow_remaining_cents)
+);
+-- An event's other rules, each with its own money. The campaigns row holds the totals over all rules, so the first
+-- rule's money is the event's minus these.
+CREATE TABLE IF NOT EXISTS campaign_rules (
+  id TEXT PRIMARY KEY,
+  campaign_id TEXT NOT NULL REFERENCES campaigns(id),
+  name TEXT NOT NULL,
+  max_videos INTEGER NOT NULL,
+  payout_per_video_cents INTEGER NOT NULL,
+  rules TEXT NOT NULL,                 -- JSON CampaignRules
+  budget_cents INTEGER NOT NULL,
+  escrow_remaining_cents INTEGER NOT NULL,
+  committed_cents INTEGER NOT NULL DEFAULT 0,
   CHECK (escrow_remaining_cents BETWEEN 0 AND budget_cents),
   CHECK (committed_cents BETWEEN 0 AND escrow_remaining_cents)
 );
@@ -62,7 +85,8 @@ CREATE TABLE IF NOT EXISTS offers (
   status TEXT NOT NULL CHECK (status IN ('PENDING', 'ACCEPTED', 'DECLINED', 'WITHDRAWN')),
   created_at TEXT NOT NULL,
   video_count INTEGER NOT NULL DEFAULT 1 CHECK (video_count >= 1),
-  videos_paid INTEGER NOT NULL DEFAULT 0 CHECK (videos_paid >= 0 AND videos_paid <= video_count)
+  videos_paid INTEGER NOT NULL DEFAULT 0 CHECK (videos_paid >= 0 AND videos_paid <= video_count),
+  rule_id TEXT REFERENCES campaign_rules(id)  -- NULL = the event's first rule
 );
 CREATE TABLE IF NOT EXISTS submissions (
   id TEXT PRIMARY KEY,
@@ -77,7 +101,8 @@ CREATE TABLE IF NOT EXISTS submissions (
   status TEXT NOT NULL,
   metrics_deadline TEXT,
   payout_status TEXT,
-  price_cents INTEGER                  -- price fixed when the video was sent (offer price or the event's price then)
+  price_cents INTEGER,                 -- price fixed when the video was sent (offer price or the rule's price then)
+  rule_id TEXT REFERENCES campaign_rules(id)  -- NULL = the event's first rule
 );
 -- Several videos may be sent for one offer in parallel; the offer's videos_paid counter decides which are paid.
 DROP INDEX IF EXISTS ux_submission_offer;
@@ -206,6 +231,12 @@ def init(path: Path) -> None:
         if offer_columns and "video_count" not in offer_columns:
             conn.execute("ALTER TABLE offers ADD COLUMN video_count INTEGER NOT NULL DEFAULT 1 CHECK (video_count >= 1)")
             conn.execute("ALTER TABLE offers ADD COLUMN videos_paid INTEGER NOT NULL DEFAULT 0 CHECK (videos_paid >= 0)")
+        for table, column in (("campaigns", "rule_name TEXT"), ("campaigns", "cover_url TEXT"),
+                              ("offers", "rule_id TEXT REFERENCES campaign_rules(id)"),
+                              ("submissions", "rule_id TEXT REFERENCES campaign_rules(id)")):  # added later
+            existing = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+            if existing and column.split()[0] not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
         conn.executescript(SCHEMA)
     finally:
         conn.close()

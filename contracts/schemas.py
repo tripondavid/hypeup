@@ -39,7 +39,7 @@ def to_cents(value: Decimal) -> Decimal:
     return value.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
-AccountRole = Literal["BRAND", "INFLUENCER"]
+AccountRole = Literal["BRAND", "INFLUENCER", "ADMIN"]  # ADMIN: HypeUp team (team_users table), Platform page only
 # NEEDS_REVIEW: no rule failed but at least one could not be checked (provider error); a person decides.
 # AWAITING_METRICS: content rules passed; views are re-checked daily until they reach minViews or Submission.metricsDeadline.
 AuditStatus = Literal["PENDING", "AUDITING", "AWAITING_METRICS", "VERIFIED", "REJECTED", "NEEDS_REVIEW"]
@@ -71,6 +71,9 @@ ClipReasonTag = Literal[
 ]
 AspectRatio = Literal["9:16", "1:1", "16:9"]
 ReframeMethod = Literal["CENTER_CROP", "SUBJECT_CROP", "LOGO_AWARE_CROP", "FIT_BLUR_PAD"]
+ClipOrigin = Literal["AI", "MANUAL"]
+ClipStatus = Literal["READY", "ANALYZING", "RENDERING", "FAILED"]
+ClipVisibility = Literal["PRIVATE_BRAND", "SHARED_WITH_CREATORS"]
 
 # One predefined tag list shared by influencer profiles and events (Pillar III).
 # PROVISIONAL contents: edit here and in types.ts together.
@@ -137,25 +140,40 @@ class CampaignRules(BaseModel):
         return self
 
 
+class EventRule(BaseModel):
+    """Another rule of an event: its own checks, price, number of videos and money. Money never moves between rules."""
+    id: str
+    name: str
+    maxVideos: Annotated[int, Field(ge=1)]
+    payoutPerVideoEur: Annotated[Eur, Field(gt=0)]  # gross price per video, before the platform fee
+    budgetEur: Eur  # maxVideos x payoutPerVideoEur at creation, plus top-ups of this rule
+    escrowRemainingEur: Eur  # 0..budgetEur, not yet paid out
+    committedEur: Eur = Decimal("0")  # held for this rule's PENDING/ACCEPTED offers not yet paid
+    rules: CampaignRules
+
+
 class Campaign(BaseModel):
     """The "event" a brand creates (Pillar III). Only BRAND accounts create them."""
     id: str
     brandId: str  # User.id of the owning brand
     orgName: str
     logoUrl: str
+    coverUrl: Optional[str] = None  # banner chosen by the brand; None = the web shows a default picture
     title: str
     description: str
     websiteUrl: str
     targetAudience: Optional[str] = None
     tags: List[Tag]
     status: CampaignStatus = "OPEN"
-    budgetEur: Eur  # everything the brand paid in: maxVideos x payoutPerVideoEur at creation, plus top-ups
+    budgetEur: Eur  # everything the brand paid in, over all rules: maxVideos x payoutPerVideoEur at creation, plus top-ups
     escrowRemainingEur: Eur  # 0..budgetEur, not yet paid out
     committedEur: Eur = Decimal("0")  # held for PENDING/ACCEPTED offers not yet paid; free = escrowRemaining - committed
     maxVideos: Annotated[int, Field(ge=1)]
     maxVideosPerInfluencer: Annotated[int, Field(ge=1)] = 1  # enforced when a submission is VERIFIED
     payoutPerVideoEur: Annotated[Eur, Field(gt=0)]  # gross price per video, before the platform fee
     rules: CampaignRules
+    ruleName: Optional[str] = None  # maxVideos, payoutPerVideoEur and rules above are the first rule's; this is its name
+    extraRules: List[EventRule] = []  # the event's other rules; the first rule's money = the event's totals minus theirs
     createdAt: IsoDateTime
     endsAt: IsoDateTime  # no new submissions or offers after it; then CLOSED and unused budget refunded
 
@@ -209,6 +227,7 @@ class BlindOffer(BaseModel):
     status: OfferStatus
     createdAt: IsoDateTime
     videoCount: Annotated[int, Field(ge=1)] = 1  # videos the offer pays for
+    ruleId: Optional[str] = None  # EventRule the offer is for and paid from; absent = the event's first rule
     videosPaid: Count = 0  # complete when videosPaid == videoCount
 
     @model_validator(mode="after")
@@ -218,6 +237,15 @@ class BlindOffer(BaseModel):
         if self.videosPaid and self.status != "ACCEPTED":
             raise ValueError("only an ACCEPTED offer can have paid videos")
         return self
+
+
+def _validate_box2d(v: Tuple[int, int, int, int]) -> Tuple[int, int, int, int]:
+    ymin, xmin, ymax, xmax = v
+    if not all(0 <= c <= 1000 for c in v):
+        raise ValueError("box2d values must be within 0..1000")
+    if ymin >= ymax or xmin >= xmax:
+        raise ValueError("box2d must be [ymin, xmin, ymax, xmax] with min < max")
+    return v
 
 
 class LogoDetection(BaseModel):
@@ -230,12 +258,7 @@ class LogoDetection(BaseModel):
     @field_validator("box2d")
     @classmethod
     def _box(cls, v):
-        ymin, xmin, ymax, xmax = v
-        if not all(0 <= c <= 1000 for c in v):
-            raise ValueError("box2d values must be within 0..1000")
-        if ymin >= ymax or xmin >= xmax:
-            raise ValueError("box2d must be [ymin, xmin, ymax, xmax] with min < max")
-        return v
+        return _validate_box2d(v)
 
 
 class AuditedFrame(BaseModel):
@@ -257,6 +280,7 @@ class Submission(BaseModel):
     campaignId: str
     influencerId: str
     offerId: Optional[str] = None  # accepted BlindOffer this video fulfils
+    ruleId: Optional[str] = None  # EventRule the video was made for; absent = the event's first rule
     platform: SocialPlatform
     videoUrl: str
     postUrl: Optional[str] = None  # absent = metrics rule SKIPPED
@@ -373,6 +397,59 @@ class Footage(BaseModel):
     uploadedAt: IsoDateTime
 
 
+class TranscriptWord(BaseModel):
+    """Word-level timestamp relative to clip startSec."""
+    word: str
+    start: Annotated[float, Field(ge=0)]
+    end: Annotated[float, Field(ge=0)]
+    confidence: Ratio = 1.0
+
+
+class TrackedDetection(BaseModel):
+    """Logo/brand detection associated with a persistent trackId in source 0..1000 coords."""
+    trackId: Annotated[int, Field(ge=1)]
+    label: str
+    isCompetitor: bool = False
+    confidence: Ratio
+    box2d: Tuple[int, int, int, int]
+    screenAreaPct: Pct
+
+    @field_validator("box2d")
+    @classmethod
+    def _box(cls, v):
+        return _validate_box2d(v)
+
+
+class TrackedBoxSample(BaseModel):
+    """Frame sample of tracked brand/competitor boxes at clip-relative tSec."""
+    tSec: Annotated[float, Field(ge=0)]
+    detections: List[TrackedDetection] = Field(default_factory=list)
+
+
+class CropKeyframe(BaseModel):
+    """Source-pixel crop window at clip-relative tSec."""
+    tSec: Annotated[float, Field(ge=0)]
+    x: Annotated[float, Field(ge=0)]
+    y: Annotated[float, Field(ge=0)]
+    w: Annotated[float, Field(gt=0)]
+    h: Annotated[float, Field(gt=0)]
+
+
+class ReframeGeometry(BaseModel):
+    """Exact source-to-output geometry so frontend X-Ray Canvas aligns boxes without drift."""
+    srcWidth: Annotated[int, Field(gt=0)]
+    srcHeight: Annotated[int, Field(gt=0)]
+    dstWidth: Annotated[int, Field(gt=0)]
+    dstHeight: Annotated[int, Field(gt=0)]
+    method: ReframeMethod
+    cropTrack: List[CropKeyframe] = Field(default_factory=list)
+
+
+# How long a clip may be, in seconds.
+MIN_CLIP_SEC = 0.5
+MAX_CLIP_SEC = 60.0
+
+
 class EventClip(BaseModel):
     id: str
     campaignId: str
@@ -380,7 +457,7 @@ class EventClip(BaseModel):
     title: str
     mode: ClipMode
     reasonTag: ClipReasonTag
-    startSec: Annotated[float, Field(ge=0)]  # in the footage; endSec - startSec is 7..15
+    startSec: Annotated[float, Field(ge=0)]  # in the footage; endSec - startSec is 0.5..60 (AI picks 7..15)
     endSec: float
     # Hook (P I sheet item 5, "hooks at the beginning"): a short text burned over the first 1-3 s of the clip,
     # e.g. "Wait for the drop", so viewers stop scrolling. The AI suggests it, the user can edit it
@@ -393,12 +470,19 @@ class EventClip(BaseModel):
     aspectRatio: AspectRatio = "9:16"
     reframe: ReframeMethod
     clipUrl: str
+    origin: ClipOrigin = "AI"
+    status: ClipStatus = "READY"
+    visibility: ClipVisibility = "SHARED_WITH_CREATORS"
+    transcriptSnippet: Optional[str] = None
+    transcriptWords: List[TranscriptWord] = Field(default_factory=list)
+    trackedBoxes: List[TrackedBoxSample] = Field(default_factory=list)
+    reframeGeometry: Optional[ReframeGeometry] = None
 
     @model_validator(mode="after")
     def _length(self):
         length = self.endSec - self.startSec
-        if not 7 - 0.05 <= length <= 15 + 0.05:
-            raise ValueError(f"clip length {length:.2f}s must be 7..15s")
+        if not MIN_CLIP_SEC - 0.05 <= length <= MAX_CLIP_SEC + 0.05:
+            raise ValueError(f"clip length {length:.2f}s must be {MIN_CLIP_SEC:g}..{MAX_CLIP_SEC:g}s")
         return self
 
 
@@ -496,6 +580,146 @@ class TimelinePoint(BaseModel):
     rejected: Count
     waiting: Count
     amountEur: Eur  # brand: spent that day (payouts + fees); influencer: earned that day (net)
+
+
+class TagCount(BaseModel):
+    tag: Tag
+    events: Count  # events that use the tag
+    creators: Count  # creator profiles with the tag
+
+
+class PlatformCount(BaseModel):
+    platform: SocialPlatform
+    creators: Count
+    videos: Count  # videos received from that platform
+
+
+class DataInventory(BaseModel):
+    """What HypeUp stores, counted. The "quantify our data" view for the team."""
+    accounts: Count  # brand and influencer accounts
+    creatorProfiles: Count
+    events: Count
+    offers: Count
+    videos: Count
+    scorecards: Count  # one per checked video: every rule result, metrics, frames
+    transcripts: Count  # scorecards with a spoken transcript
+    recordings: Count
+    clips: Count
+    ledgerRows: Count
+    storageMb: float  # uploaded and generated media on disk
+
+
+class CreatorRank(BaseModel):
+    influencerId: str
+    handle: str
+    platform: SocialPlatform
+    videosSent: Count
+    videosPaid: Count
+    earnedEur: Eur  # net, in the period
+    passRatePct: Optional[float] = None
+
+
+class BrandRank(BaseModel):
+    brandId: str
+    name: str
+    events: Count
+    videosPaid: Count
+    spentEur: Eur  # payouts + fees in the period
+
+
+class EventRank(BaseModel):
+    campaignId: str
+    title: str
+    brandName: str
+    videosReceived: Count
+    videosPaid: Count
+    spentEur: Eur
+
+
+class UnitEconomics(BaseModel):
+    """What the AI checks cost against what HypeUp earns, in the period. AI cost is in USD (as the providers bill it);
+    fees are in EUR. They are shown side by side, not converted."""
+    checks: Count  # videos checked by the AI (scorecards)
+    aiCostUsd: float  # sum of AuditScorecard.auditCostUsd
+    aiCostPerCheckUsd: Optional[float] = None
+    aiCostPerPaidVideoUsd: Optional[float] = None  # every check (also rejected ones) divided by paid videos
+    feePerPaidVideoEur: Optional[Eur] = None  # platform fee earned per paid video
+    checksPerPaidVideo: Optional[float] = None  # how many videos are checked for each one that gets paid
+
+
+class MarketplaceFunnel(BaseModel):
+    """From events to paid videos, in the period, and the money that moved through HypeUp."""
+    events: Count  # events (all, or created in the period)
+    eventsWithVideos: Count
+    videosReceived: Count
+    videosPassed: Count  # passed every rule (VERIFIED), paid or not yet
+    videosPaid: Count
+    gmvEur: Eur  # gross merchandise value: everything brands paid out for videos (payouts + fees)
+    takeRatePct: Optional[float] = None  # fees / GMV
+    medianHoursToFirstVideo: Optional[float] = None  # event created -> first video, for events with videos
+
+
+class DataCoverage(BaseModel):
+    """How complete and trustworthy the data is, and how much of it creators agreed to share. Percentages 0..100."""
+    creators: Count
+    verifiedCreators: Count  # connected TikTok or YouTube (and were told brands see these numbers)
+    verifiedPct: Optional[float] = None
+    videosChecked: Count
+    withMeasuredViewsPct: Optional[float] = None  # checked videos with view numbers (post link or connected account)
+    withTranscriptPct: Optional[float] = None  # checked videos with spoken words
+    clips: Count
+    clipsWithTranscriptPct: Optional[float] = None
+    creatorsWithTagsPct: Optional[float] = None  # profiles complete enough for matching
+
+
+class BenchmarkRow(BaseModel):
+    """Market numbers for one segment (a niche tag, a city or a platform), from paid and checked videos in the period.
+    Privacy floor: a segment with fewer than `PlatformAnalytics.benchmarkMinCreators` creators is `hidden` and carries
+    no numbers, so no single creator's price or results can be read from it."""
+    dimension: Literal["TAG", "CITY", "PLATFORM"]
+    segment: str  # e.g. "nightlife", "Bucharest", "TIKTOK"
+    hidden: bool = False
+    creators: Optional[Count] = None  # creators with videos in the segment (absent when hidden)
+    videos: Optional[Count] = None
+    passRatePct: Optional[float] = None  # passed / (passed + rejected)
+    medianCostPerPaidVideoEur: Optional[Eur] = None  # what brands paid per video, fee included
+    avgViews: Optional[Count] = None  # paid videos with measured views
+    costPer1000ViewsEur: Optional[Eur] = None
+    topRejectionReason: Optional[str] = None
+
+
+class PlatformAnalytics(BaseModel):
+    """GET /platform/analytics?days= (HypeUp team only). Same period rule as the other Analytics pages."""
+    brands: Count
+    creators: Count
+    events: Count
+    openEvents: Count
+    videosReceived: Count
+    videosPaid: Count
+    videosRejected: Count
+    videosWaiting: Count
+    passRatePct: Optional[float] = None  # passed / (passed + rejected)
+    avgCheckSec: Optional[float] = None
+    budgetEur: Eur  # every budget and top-up brands put in (all time)
+    heldEur: Eur  # still held in open and closed events
+    paidToCreatorsEur: Eur  # RELEASE in the period
+    feesEur: Eur  # platform revenue in the period (FEE)
+    refundedEur: Eur  # returned to brands (all time)
+    clips: Count
+    recordings: Count
+    topRejectionReasons: List[RejectionReason]
+    topTags: List[TagCount]  # most used first, at most 6
+    platforms: List[PlatformCount]
+    data: DataInventory
+    timeline: List["TimelinePoint"]  # amountEur = platform fees that day
+    topCreators: List[CreatorRank] = Field(default_factory=list)  # by earnings, then paid videos; at most 5
+    topBrands: List[BrandRank] = Field(default_factory=list)  # by spend; at most 5
+    topEvents: List[EventRank] = Field(default_factory=list)  # by paid videos, then received; at most 5
+    economics: Optional[UnitEconomics] = None
+    funnel: Optional[MarketplaceFunnel] = None
+    coverage: Optional[DataCoverage] = None
+    benchmarks: List[BenchmarkRow] = Field(default_factory=list)  # every segment with videos in the period
+    benchmarkMinCreators: Count = 5  # privacy floor for showing a segment's numbers
 
 
 class BrandAnalytics(BaseModel):

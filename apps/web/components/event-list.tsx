@@ -4,11 +4,14 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, ArrowUpRight, CalendarBlank, FilmStrip, MagnifyingGlass, Sparkle } from "@phosphor-icons/react";
 import type { Campaign, Tag } from "@contracts/types";
+import { api } from "@/lib/api";
+import { eventRules } from "@/lib/event-rules";
 import { day, eur } from "@/lib/format";
+import { useAction } from "@/lib/hooks";
 import { earnings } from "@/lib/payouts";
-import { Badge, Dialog, EventLogo } from "./ui";
+import { Badge, Dialog, EventLogo, useMedia } from "./ui";
 
-// Campaigns supply a logo, so choose an editorial cover by subject and keep it stable during filtering.
+// Until the brand adds its own banner, choose an editorial cover by subject and keep it stable during filtering.
 function cover(event: Campaign) {
   const subject = event.tags[0];
   if (["festival", "nightlife", "music", "concerts", "students"].includes(subject)) {
@@ -25,73 +28,61 @@ function cover(event: Campaign) {
 }
 
 const choices = ["lasers", "dj", "stage", "nightlife", "fairground", "sports", "gaming", "food", "wave"];
-const coverKey = (event: Campaign) => "hypeup-cover:" + event.id + ":" + event.createdAt;
-
-function useCover(event: Campaign) {
-  const key = coverKey(event);
-  const [custom, setCustom] = useState<string | null>(null);
-  useEffect(() => {
-    function refresh() {
-      try { setCustom(localStorage.getItem(key)); } catch { setCustom(null); }
-    }
-    refresh();
-    window.addEventListener("storage", refresh);
-    return () => window.removeEventListener("storage", refresh);
-  }, [key]);
-  return custom || "/" + cover(event) + ".webp";
+/** The event's banner: the brand's own, or one that fits the event's subject. */
+export function EventCover({ event, className, eager = false }: { event: Campaign; className: string; eager?: boolean }) {
+  const own = useMedia(event.coverUrl ?? "");
+  return <img className={className} src={(event.coverUrl && own) || `/${cover(event)}.webp`} loading={eager ? "eager" : "lazy"} alt="" />;
 }
 
-export function ChangeCover({ event }: { event: Campaign }) {
+export function ChangeCover({ event, onDone }: { event: Campaign; onDone: () => void }) {
   const [open, setOpen] = useState(false);
   return <>
-    <button className="button" onClick={() => setOpen(true)}>Change cover</button>
-    {open && <CoverPicker event={event} onClose={() => setOpen(false)} />}
+    <button className="button" onClick={() => setOpen(true)}>Change banner</button>
+    {open && <CoverPicker event={event} onClose={() => setOpen(false)} onDone={onDone} />}
   </>;
 }
 
-function CoverPicker({ event, onClose }: { event: Campaign; onClose: () => void }) {
-  const current = useCover(event);
-  const [picked, setPicked] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  async function upload(file: File) {
-    setBusy(true);
-    setError("");
-    try {
-      const image = await createImageBitmap(file);
-      const canvas = document.createElement("canvas");
-      const scale = Math.min(1, 960 / Math.max(image.width, image.height));
-      canvas.width = Math.max(1, Math.round(image.width * scale));
-      canvas.height = Math.max(1, Math.round(image.height * scale));
-      canvas.getContext("2d")!.drawImage(image, 0, 0, canvas.width, canvas.height);
-      image.close();
-      setPicked(canvas.toDataURL("image/webp", 0.8));
-    } catch { setError("Choose a readable JPG, PNG or WebP image."); }
-    finally { setBusy(false); }
-  }
-  function save() {
-    try {
-      localStorage.setItem(coverKey(event), picked);
-      onClose();
-    } catch { setError("Couldn’t save the cover. Check your browser storage or choose a preset."); }
-  }
-  return <Dialog title="Event cover" onClose={onClose}>
-    <img className="cover-preview" src={picked || current} alt="Selected cover" />
-    <div className="cover-grid">{choices.map(name => <button key={name} aria-label={name}
-      aria-pressed={(picked || current) === "/" + name + ".webp"} disabled={busy}
-      onClick={() => { setPicked("/" + name + ".webp"); setError(""); }}>
-      <img src={"/" + name + ".webp"} alt="" />
+/** A smaller copy of the image: photos from a phone are several MB. */
+export async function bannerFile(file: File) {
+  const image = await createImageBitmap(file).catch(() => { throw new Error("Choose a readable JPG, PNG or WebP image."); });
+  const canvas = document.createElement("canvas");
+  const scale = Math.min(1, 1600 / Math.max(image.width, image.height));
+  canvas.width = Math.max(1, Math.round(image.width * scale));
+  canvas.height = Math.max(1, Math.round(image.height * scale));
+  canvas.getContext("2d")!.drawImage(image, 0, 0, canvas.width, canvas.height);
+  image.close();
+  const blob = await new Promise<Blob | null>(done => canvas.toBlob(done, "image/webp", 0.85));
+  if (!blob) throw new Error("This image couldn’t be prepared. Try another one.");
+  return new File([blob], "banner.webp", { type: blob.type });
+}
+
+function CoverPicker({ event, onClose, onDone }: { event: Campaign; onClose: () => void; onDone: () => void }) {
+  const [picked, setPicked] = useState<{ file: File; url: string; preset?: string }>();
+  const { busy, message, run } = useAction();
+  useEffect(() => () => { if (picked) URL.revokeObjectURL(picked.url); }, [picked]);
+  const pick = (load: () => Promise<File>, preset?: string) => run(async () => {
+    const file = await bannerFile(await load());
+    setPicked({ file, url: URL.createObjectURL(file), preset });
+  });
+  return <Dialog title="Event banner" onClose={onClose}>
+    {picked ? <img className="cover-preview" src={picked.url} alt="Selected banner" /> : <EventCover event={event} className="cover-preview" eager />}
+    <label>Upload your own<input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy}
+      onChange={change => { const file = change.target.files?.[0]; if (file) pick(async () => file); }} /><small>A wide photo works best.</small></label>
+    <p className="muted">Or use one of ours:</p>
+    <div className="cover-grid">{choices.map(name => <button key={name} type="button" aria-label={name} aria-pressed={picked?.preset === name} disabled={busy}
+      onClick={() => pick(async () => new File([await (await fetch(`/${name}.webp`)).blob()], `${name}.webp`), name)}>
+      <img src={`/${name}.webp`} alt="" />
     </button>)}</div>
-    <label>Or upload a photo<input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy}
-      onChange={e => { if (e.target.files?.[0]) upload(e.target.files[0]); }} /></label>
-    <p className="muted">Saved in this browser only. Both accounts here will see this cover.</p>
-    {error && <p className="error" role="alert">{error}</p>}
-    <div className="row"><button className="button primary" disabled={!picked || busy} onClick={save}>Save cover</button>
+    {message && <p className="error" role="alert">{message}</p>}
+    <div className="row"><button className="button primary" disabled={!picked || busy} onClick={() => run(async () => { await api.setCover(event.id, picked!.file); onDone(); onClose(); })}>{busy ? "One moment…" : "Save banner"}</button>
       <button className="button" onClick={onClose}>Cancel</button></div>
   </Dialog>;
 }
 
 const commonTags = (event: Campaign, interests: Tag[]) => event.tags.filter(tag => interests.includes(tag));
+/** The most an event pays for one video. */
+const bestPrice = (event: Campaign) => Math.max(...eventRules(event).map(rule => rule.payoutPerVideoEur));
+
 const brandFilters = ["All events", "Open", "Ended"];
 const creatorFilters = ["All events", "My interests"];
 
@@ -108,7 +99,7 @@ export function EventList({ events, interests, counts }: { events: Campaign[]; i
     return [event.title, event.orgName, ...event.tags].some(field => field.toLowerCase().includes(search));
   });
   if (interests) visible.sort((a, b) => {
-    if (order === "Highest payout") return b.payoutPerVideoEur - a.payoutPerVideoEur;
+    if (order === "Highest payout") return bestPrice(b) - bestPrice(a);
     if (order === "Ending soon") return Date.parse(a.endsAt) - Date.parse(b.endsAt);
     return commonTags(b, interests).length - commonTags(a, interests).length;
   });
@@ -143,7 +134,7 @@ export function EventList({ events, interests, counts }: { events: Campaign[]; i
 function BrandRow({ event, submissions }: { event: Campaign; submissions?: number }) {
   const open = event.status === "OPEN";
   return <div className="brand-row">
-    <img className="row-cover" src={useCover(event)} loading="lazy" alt="" />
+    <EventCover event={event} className="row-cover" />
     <Link className="event-name" href={`/brand/events/${event.id}`}>
       <h2>{event.title}</h2>
       <span className="muted">Created {day(event.createdAt)} · {open ? "Until" : "Ended"} {day(event.endsAt)}</span>
@@ -161,10 +152,11 @@ function BrandRow({ event, submissions }: { event: Campaign; submissions?: numbe
 }
 
 function CreatorCard({ event, interests, featured }: { event: Campaign; interests: Tag[]; featured: boolean }) {
-  const { fee, net } = earnings(event.payoutPerVideoEur);
+  const price = bestPrice(event), several = Boolean(event.extraRules?.length);
+  const { fee, net } = earnings(price);
   const matches = commonTags(event, interests);
   return <Link className={featured ? "event-card featured" : "event-card"} href={`/influencer/events/${event.id}`}>
-    <img className="event-art" src={useCover(event)} loading={featured ? "eager" : "lazy"} alt="" />
+    <EventCover event={event} className="event-art" eager={featured} />
     <div className="card-content">
       <div className="card-brand"><EventLogo event={event} />{event.orgName}</div>
       <h2>{event.title}</h2>
@@ -174,7 +166,7 @@ function CreatorCard({ event, interests, featured }: { event: Campaign; interest
         {event.tags.filter(tag => !matches.includes(tag)).map(tag => <span key={tag}>{tag}</span>)}
       </div>
       <div className="event-footer">
-        <div><strong>{eur(net)}</strong> est. take-home per video<br />{eur(event.payoutPerVideoEur)} gross − {eur(fee)} fee</div>
+        <div>{several && "Up to "}<strong>{eur(net)}</strong> est. take-home per video<br />{eur(price)} gross − {eur(fee)} fee</div>
         <span><CalendarBlank size={16} aria-hidden /> Until {day(event.endsAt)}</span>
         {featured ? <span className="button">View brief <ArrowRight size={17} aria-hidden /></span> : <ArrowUpRight size={19} aria-hidden />}
       </div>

@@ -19,7 +19,7 @@ export function Waiting({ error, what = "Loading…", retry }: { error?: string;
   return <div className="empty" role="alert"><p className="error">{error}</p>{retry && <button className="button" onClick={retry}>Try again</button>}</div>;
 }
 
-function useMedia(url: string) {
+export function useMedia(url: string) {
   const [source, setSource] = useState("");
   useEffect(() => {
     if (!isSavedMedia(url)) { setSource(serverUrl(url)); return; }

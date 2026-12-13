@@ -6,18 +6,17 @@ import { useRouter } from "next/navigation";
 import { CheckCircle, Circle } from "@phosphor-icons/react";
 import type { BlindOffer, Campaign, Influencer, Submission, VerifiedAccount } from "@contracts/types";
 import { api } from "@/lib/api";
-import { ApiError } from "@/lib/errors";
+import { eventRules, ruleOf, type Rule } from "@/lib/event-rules";
 import { day, eur, moment, PLATFORM, submissionState } from "@/lib/format";
 import { useAction, useLoad } from "@/lib/hooks";
-import { rememberVideo, sentVideos } from "@/lib/sent-videos";
 import { videoLength } from "@/lib/media";
-import { earnings, complete, FEE_PCT } from "@/lib/payouts";
+import { earnings, complete, FEE_PCT, videosLeft } from "@/lib/payouts";
 import { captionHints, captionWithRequirements } from "@/lib/rules";
 import { Rules } from "./brand-event";
-import { EventList } from "./event-list";
-import { ClipCard } from "./clips";
+import { EventCover, EventList } from "./event-list";
+import { ClipGroups } from "./clips";
 import { useAccount } from "./shell";
-import { Back, Badge, EventLogo, Ledger, VideoPicker, Waiting } from "./ui";
+import { Back, Badge, EventLogo, VideoPicker, Waiting } from "./ui";
 import { VerifiedMark, VerifiedStats } from "./verified";
 import { SharePanel } from "./publish";
 
@@ -157,21 +156,14 @@ function PayDetails({ gross }: { gross: number }) {
   </div>;
 }
 
-async function offerVideos(userId: string, offers: BlindOffer[]) {
-  const active = offers.filter(o => o.status === "ACCEPTED" && !complete(o));
-  if (!active.length) return [];
-  const ids = new Set(active.flatMap(o => sentVideos(userId, o.id)));
-  const videos = await Promise.all([...ids].map(id => api.submission(id).catch(() => null)));
-  return videos.filter((v): v is Submission => !!v && active.some(o => o.id === v.offerId && o.influencerId === v.influencerId));
-}
-
 function inProgress(offer: BlindOffer, videos: Submission[]) {
   const pending = videos.filter(v => v.offerId === offer.id && v.status !== "REJECTED" && !v.payoutStatus);
   return pending.length + (offer.videosPaid ?? 0) >= (offer.videoCount ?? 1) ? pending[0] : undefined;
 }
 
 export function InfluencerEvent({ id, retry }: { id: string; retry?: string }) {
-  const { user, influencer } = useAccount();
+  const { influencer } = useAccount();
+  const [picked, setPicked] = useState<{ id?: string }>(); // the first rule has no id
   const { data: original, error: retryError, reload: retryLoad } = useLoad(async () => {
     if (!retry) return null;
     const video = await api.submission(retry);
@@ -181,59 +173,86 @@ export function InfluencerEvent({ id, retry }: { id: string; retry?: string }) {
     return video;
   }, JSON.stringify([id, retry, influencer?.id]));
   const { data, error, reload } = useLoad(async () => {
-    const [event, all, clips] = await Promise.all([api.campaign(id), api.offers(), api.clips(id)]);
-    const offers = all.filter(offer => offer.campaignId === id);
-    return { event, offers, clips, videos: await offerVideos(user.id, offers) };
+    const [event, all, clips, videos] = await Promise.all([api.campaign(id), api.offers(), api.clips(id), api.mySubmissions()]);
+    return { event, offers: all.filter(offer => offer.campaignId === id), clips, videos };
   }, id, 5000);
   if (!data) return <Waiting error={error} retry={reload} />;
   if (retry && !original) return <Waiting error={retryError} retry={retryLoad} />;
   const { event, offers, clips, videos } = data;
+  const rules = eventRules(event);
   const accepted = offers.find(o => o.status === "ACCEPTED" && !complete(o));
   const pending = offers.filter(o => o.status === "PENDING" && event.status === "OPEN");
   const checking = accepted && inProgress(accepted, videos);
-  const completed = !accepted && offers.some(o => o.status === "ACCEPTED" && complete(o));
+  // An offer and a resubmitted video keep their rule. Otherwise the creator picks one.
+  const fixed = accepted ?? original;
+  const room = (option: Rule) => videosLeft(event, option.id, videos, offers);
+  const choice = picked ?? rules.find(option => room(option).left > 0);
+  const rule = ruleOf(event, fixed ? fixed.ruleId : choice?.id);
+  const limit = room(rule);
+  const full = !accepted && event.status === "OPEN" && limit.left === 0;
   return <>
     <Back href="/influencer">All events</Back>
+    <EventCover event={event} className="event-banner" eager />
     <div className="page-header"><div className="row" style={{ flexWrap: "nowrap" }}><EventLogo event={event} />
       <div><h1>{event.title}</h1><p>{event.orgName} · until {day(event.endsAt)}</p></div></div></div>
     <div className="split">
       <div className="stack">
         <section className="panel stack" id="brief">
           <h2>The brief</h2>
-          {!pending.length && !completed && <PayDetails gross={accepted?.offeredPayoutEur ?? event.payoutPerVideoEur} />}
           <p className="prose">{event.description}</p>
-          <Rules event={event} />
+          {rules.length > 1 && !fixed && <fieldset>
+            <legend>What do you want to make?</legend>
+            <div className="rule-choice">{rules.map(option => <button key={option.id ?? "first"} type="button" aria-pressed={option.id === rule.id} onClick={() => setPicked({ id: option.id })}>
+              <strong>{option.name}</strong><span>{room(option).left ? `${eur(earnings(option.payoutPerVideoEur).net)} take-home` : room(option).waiting.length ? "Already sent" : "Already done"}</span>
+            </button>)}</div>
+          </fieldset>}
+          {rules.length > 1 && fixed && <h3>{rule.name}</h3>}
+          {!pending.length && !full && <PayDetails gross={accepted?.offeredPayoutEur ?? rule.payoutPerVideoEur} />}
+          <Rules event={event} rules={rule.rules} />
         </section>
       </div>
       <div className="stack">
         {pending.map(offer => <OfferCard key={offer.id} offer={offer} videos={videos} onChange={reload} />)}
-        {completed && <section className="panel stack"><h2>Offer completed and paid</h2>
-          <Link className="text-button" href="/influencer/wallet">View payout</Link>
-        </section>}
+        {pending.length > 0 && !accepted && <p className="muted">Accept or decline the offer to send a video for this event.</p>}
+        {full && !pending.length && <LimitReached event={event} limit={limit} others={rules.filter(option => option !== rule && room(option).left > 0)} />}
         {checking ? <section className="panel stack"><h2>{submissionState(checking, "INFLUENCER").label}</h2>
           <Link className="text-button" href={`/influencer/videos/${checking.id}`}>View video status</Link>
-        </section> : !pending.length && !completed &&
-          <SendVideo key={original?.id ?? event.id} event={event} offer={accepted} original={original ?? undefined} />}
+        </section> : !pending.length && !full &&
+          <SendVideo key={original?.id ?? event.id} event={event} rule={rule} offer={accepted} original={original ?? undefined} used={limit.used} />}
       </div>
     </div>
     {clips.length > 0 && <section className="stack" style={{ marginTop: 26 }}>
       <h2>Clips from the event you can post</h2>
-      <div className="clips">{clips.map(clip => <ClipCard key={clip.id} clip={clip} extra={<SharePanel clipId={clip.id} compact />} />)}</div>
+      <ClipGroups clips={clips} extra={clip => <SharePanel clipId={clip.id} compact />} />
     </section>}
   </>;
 }
 
-function SendVideo({ event, offer, original }: { event: Campaign; offer?: BlindOffer; original?: Submission }) {
+/** Shown instead of the form: another video would pass the check but never be paid. */
+function LimitReached({ event, limit: { waiting, offerDone }, others }: { event: Campaign; limit: ReturnType<typeof videosLeft>; others: Rule[] }) {
+  const max = event.maxVideosPerInfluencer, kind = event.extraRules?.length ? "for this kind of video" : "in this event";
+  return <section className="panel stack">
+    <h2>{offerDone ? "Your offer is completed and paid" : waiting.length ? "Your video is sent" : "You’ve reached the limit"}</h2>
+    <p>{offerDone ? `You’ve made every video the offer asked for, so you can’t send more ${kind}.`
+      : `${event.orgName} pays each creator for ${max === 1 ? "1 video" : `up to ${max} videos`} ${kind}, and you’ve already sent ${max === 1 ? "yours" : "them"}.`}
+      {!offerDone && waiting.length > 0 && " If it isn’t approved, you can send another one."}</p>
+    {others.length > 0 && <p>You can still make: <strong>{others.map(rule => rule.name).join(", ")}</strong>. Choose it in the brief.</p>}
+    {waiting.length ? <Link className="text-button" href={`/influencer/videos/${waiting[0].id}`}>View video status</Link>
+      : <Link className="text-button" href="/influencer/wallet">View payout</Link>}
+  </section>;
+}
+
+function SendVideo({ event, rule: { id: ruleId, name, rules }, offer, original, used }: { event: Campaign; rule: Rule; offer?: BlindOffer; original?: Submission; used: number }) {
   const router = useRouter();
-  const { user, influencer } = useAccount();
+  const { influencer } = useAccount();
   const [video, setVideo] = useState<File>();
   const [duration, setDuration] = useState<number>();
   const [caption, setCaption] = useState(original?.caption ?? "");
   const { busy, message, run } = useAction();
-  const hints = captionHints(caption, event.rules);
+  const hints = captionHints(caption, rules);
   const missing = hints.some(hint => !hint.done);
-  const fixed = captionWithRequirements(caption, event.rules);
-  const { minDurationSec, maxDurationSec } = event.rules;
+  const fixed = captionWithRequirements(caption, rules);
+  const { minDurationSec, maxDurationSec } = rules;
   useEffect(() => {
     if (!video) return;
     let active = true;
@@ -249,20 +268,20 @@ function SendVideo({ event, offer, original }: { event: Campaign; offer?: BlindO
     const postUrl = String(new FormData(change.currentTarget).get("postUrl")).trim();
     if (ready && video && influencer) run(async () => {
       const sent = await api.submit(video, {
-        campaignId: event.id, platform: influencer.platform, caption: caption.trim(), ...(postUrl && { postUrl }), ...(offer && { offerId: offer.id }),
+        campaignId: event.id, platform: influencer.platform, caption: caption.trim(), ...(postUrl && { postUrl }), ...(offer && { offerId: offer.id }), ...(ruleId && { ruleId }),
       });
-      rememberVideo(user.id, sent.id, sent.offerId);
       router.push(`/influencer/videos/${sent.id}`);
     });
   }
   if (event.status === "CLOSED") return <section className="panel empty"><p>This event has ended and takes no new videos.</p></section>;
   return <form className="panel stack" onSubmit={submit}>
     <div><h2>{original ? "Fix and resubmit" : "Send your video"}</h2>
-      {influencer && <p className="muted">For {PLATFORM[influencer.platform]}, as {influencer.handle}</p>}
-      {offer && <p className="muted">Using your accepted offer of {eur(offer.offeredPayoutEur)} per video.</p>}
+      {influencer && <p className="muted">{event.extraRules?.length ? `${name} · ` : ""}For {PLATFORM[influencer.platform]}, as {influencer.handle}</p>}
+      {offer ? <p className="muted">Using your accepted offer: {offer.videoCount ?? 1} {(offer.videoCount ?? 1) === 1 ? "video" : "videos"}, {eur(offer.offeredPayoutEur)} each.</p>
+        : <p>{event.orgName} pays each creator for <strong>{event.maxVideosPerInfluencer === 1 ? "1 video" : `up to ${event.maxVideosPerInfluencer} videos`}</strong> {event.extraRules?.length ? "of this kind" : "in this event"}{used > 0 && `, and you’ve sent ${used}`}.</p>}
       {original && <p>We kept your caption. Choose the corrected video below.</p>}
     </div>
-    <VideoPicker label="Video" hint={`MP4, ${event.rules.minDurationSec}–${event.rules.maxDurationSec} seconds`} file={video} onPick={file => { setVideo(file); setDuration(undefined); }} />
+    <VideoPicker label="Video" hint={`MP4, ${minDurationSec}–${maxDurationSec} seconds`} file={video} onPick={file => { setVideo(file); setDuration(undefined); }} />
     {problem && <p className="error" role="alert">{problem}</p>}
     {video && duration === undefined && <p role="status">Checking video length…</p>}
     <label>Caption<textarea rows={3} value={caption} onChange={change => setCaption(change.target.value)} maxLength={2200} required placeholder="The caption you’ll post with the video" /></label>
@@ -271,7 +290,7 @@ function SendVideo({ event, offer, original }: { event: Campaign; offer?: BlindO
     {missing && (fixed.length > 2200
       ? <p className="error">Shorten the caption by {fixed.length - 2200} characters to fit the required tags.</p>
       : <button type="button" className="text-button" onClick={() => setCaption(fixed)}>Add missing tags</button>)}
-    <label><span>Link to the post <small>{event.rules.minViews ? "needed to count views" : "optional"}</small></span><input type="url" name="postUrl" placeholder="https://www.tiktok.com/@you/video/…" /></label>
+    <label><span>Link to the post <small>{rules.minViews ? "needed to count views" : "optional"}</small></span><input type="url" name="postUrl" placeholder="https://www.tiktok.com/@you/video/…" /></label>
     {message && <p className="error" role="alert">{message}</p>}
     <button className="button primary" disabled={!ready}>{busy ? "Sending…" : "Send for checking"}</button>
   </form>;
@@ -295,6 +314,7 @@ function OfferCard({ offer, event, videos, onChange }: { offer: BlindOffer; even
         : closed ? "Event ended" : pending ? "Awaiting your reply" : checking ? submissionState(checking, "INFLUENCER").label : "Accepted"}
     </Badge>
     <PayDetails gross={offer.offeredPayoutEur} />
+    {event && event.extraRules?.length ? <p><strong>{ruleOf(event, offer.ruleId).name}</strong></p> : null}
     {total > 1 && <p>{offer.videosPaid ?? 0} of {total} videos paid</p>}
     <p className="prose">{offer.message}</p>
     <div className="row">
@@ -313,15 +333,14 @@ function OfferCard({ offer, event, videos, onChange }: { offer: BlindOffer; even
 }
 
 export function Offers() {
-  const { user } = useAccount();
   const { data, error, reload } = useLoad(async () => {
-    const offers = await api.offers();
+    const [offers, videos] = await Promise.all([api.offers(), api.mySubmissions()]);
     const ids = [...new Set(offers.map(offer => offer.campaignId))];
     const events = new Map((await Promise.all(ids.map(id => api.campaign(id)))).map(event => [event.id, event]));
     const priority = (offer: BlindOffer) => events.get(offer.campaignId)?.status !== "OPEN" || complete(offer) ? 2
       : offer.status === "PENDING" ? 0 : offer.status === "ACCEPTED" ? 1 : 2;
     offers.sort((a, b) => priority(a) - priority(b) || b.createdAt.localeCompare(a.createdAt));
-    return { offers, events, videos: await offerVideos(user.id, offers) };
+    return { offers, events, videos };
   }, "offers", 4000);
   return <>
     <div className="page-header"><div><h1>Offers</h1><p>Brands that picked you for a video.</p></div></div>
@@ -332,22 +351,12 @@ export function Offers() {
 }
 
 export function MyVideos() {
-  const { user } = useAccount();
   const { data: rows, error, reload } = useLoad(async () => {
-    const paid = (await api.myLedger()).flatMap(entry => entry.submissionId ?? []);
-    const ids = [...new Set([...sentVideos(user.id), ...paid])];
-    const found = await Promise.all(ids.map(async id => {
-      try {
-        const submission = await api.submission(id);
-        return { submission, event: await api.campaign(submission.campaignId) };
-      } catch (problem) {
-        // A reset on the server removes old videos. Anything else is a real failure.
-        if (problem instanceof ApiError && problem.status === 404) return null;
-        throw problem;
-      }
-    }));
-    return found.filter(row => row !== null).sort((a, b) => b.submission.submittedAt.localeCompare(a.submission.submittedAt));
-  }, user.id, 4000);
+    const videos = await api.mySubmissions();
+    const ids = [...new Set(videos.map(video => video.campaignId))];
+    const events = new Map((await Promise.all(ids.map(id => api.campaign(id)))).map(event => [event.id, event]));
+    return videos.map(submission => ({ submission, event: events.get(submission.campaignId)! }));
+  }, "videos", 4000);
   return <>
     <div className="page-header"><div><h1>My videos</h1></div></div>
     {!rows ? <Waiting error={error} retry={reload} /> : rows.length ? <section className="panel"><ul className="list">{rows.map(({ submission, event }) => {
@@ -356,29 +365,6 @@ export function MyVideos() {
         <Link className="main" href={`/influencer/videos/${submission.id}`}><strong>{event.title}</strong> <span className="muted">{moment(submission.submittedAt)}</span><span className="muted clamp">{submission.caption}</span></Link>
         <Badge tone={tone}>{label}</Badge>
       </li>;
-    })}</ul></section> : <div className="panel empty"><p>Videos you send from this browser show up here.</p><Link className="button primary" href="/influencer">See events</Link></div>}
-  </>;
-}
-
-export function WalletScreen() {
-  const { influencer } = useAccount();
-  const { data: rows, error, reload } = useLoad(() => api.myLedger(), "wallet", 3000);
-  const { data: details } = useLoad(async () => {
-    const eventIds = [...new Set(rows?.map(row => row.campaignId))];
-    const videoIds = [...new Set(rows?.flatMap(row => row.submissionId ?? []))];
-    const [events, videos] = await Promise.all([
-      Promise.all(eventIds.map(async id => [id, await api.campaign(id).then(event => event.title).catch(() => undefined)] as const)),
-      Promise.all(videoIds.map(async id => [id, await api.submission(id).then(video => video.caption).catch(() => undefined)] as const)),
-    ]);
-    return { titles: new Map(events), captions: new Map(videos) };
-  }, JSON.stringify(rows?.map(row => row.id) ?? []));
-  return <>
-    <div className="page-header"><div><h1>Wallet</h1></div></div>
-    <div className="stack">
-      <section className="panel held"><div className="figure" aria-live="polite"><strong>{eur(influencer?.walletBalanceEur ?? 0)}</strong><span>earned after the HypeUp fee</span></div>
-        <p className="muted">Payments are simulated in this version.</p></section>
-      {!rows ? <Waiting error={error} retry={reload} /> : rows.length ? <section className="panel stack"><h2>Payouts</h2><Ledger rows={rows} viewer="INFLUENCER" {...details} /></section>
-        : <div className="panel empty"><p>You’re paid here as soon as a video passes.</p><Link className="button primary" href="/influencer">See events</Link></div>}
-    </div>
+    })}</ul></section> : <div className="panel empty"><p>Videos you send show up here.</p><Link className="button primary" href="/influencer">See events</Link></div>}
   </>;
 }

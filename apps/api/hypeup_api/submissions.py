@@ -13,7 +13,7 @@ from . import clock, db, limits, media, payouts, uploads
 from .audit import run_audit
 from .auth import brand_user, current_user, get_store, influencer_user
 from .errors import ApiError, forbidden, not_found
-from .store import Store, new_id
+from .store import Store, for_rule, new_id
 
 router = APIRouter()
 
@@ -24,6 +24,7 @@ class NewSubmission(BaseModel):
     caption: str = Field(max_length=2200)
     postUrl: Optional[AnyHttpUrl] = None
     offerId: Optional[str] = None
+    ruleId: Optional[str] = None  # which rule the video is for; an offer's video takes the offer's rule
 
 
 def visible_submission(store: Store, submission_id: str, user: User) -> Submission:
@@ -65,7 +66,11 @@ def submit_video(request: Request, background: BackgroundTasks, video: UploadFil
             raise ApiError(409, "OFFER_NOT_ACCEPTED", "This is not your accepted offer for this event")
         if offer.videosPaid >= offer.videoCount:
             raise ApiError(409, "OFFER_COMPLETED", "This offer already has all its videos paid")
+    if for_rule(campaign, body.ruleId) is None:
+        raise not_found("Rule")
     offer_id = body.offerId or store.open_accepted_offer(campaign.id, profile.id)  # forgot to pick it: attach it
+    offer = store.get_offer(offer_id) if offer_id else None
+    rule_id = offer.ruleId if offer else body.ruleId
 
     submission_id = new_id("sub")
     limits.check_uploads(store, request.app.state.settings, user)
@@ -75,8 +80,8 @@ def submit_video(request: Request, background: BackgroundTasks, video: UploadFil
         raise ApiError(400, "UNREADABLE_VIDEO", "This file is not a playable .mp4 video")
     sub = Submission(id=submission_id, campaignId=campaign.id, influencerId=profile.id, offerId=offer_id,
                      platform=body.platform, videoUrl=url, postUrl=str(body.postUrl) if body.postUrl else None,
-                     caption=body.caption, submittedAt=clock.now(), status="PENDING")
-    price = store.get_offer(offer_id).offeredPayoutEur if offer_id else campaign.payoutPerVideoEur
+                     caption=body.caption, submittedAt=clock.now(), status="PENDING", ruleId=rule_id)
+    price = offer.offeredPayoutEur if offer else for_rule(campaign, rule_id).payoutPerVideoEur
     store.insert_submission(sub, db.cents(price))  # several videos per offer are fine; the payout decides who is paid
     background.add_task(run_audit, store, request.app.state.settings, submission_id, str(path))
     return sub

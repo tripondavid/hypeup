@@ -22,7 +22,8 @@ def login(client, user_id):
 
 
 def test_health(client):
-    assert client.get("/health").json() == {"ok": True, "service": "api"}
+    body = client.get("/health").json()
+    assert body == {"ok": True, "service": "api", "platformFeePct": 10.0}
 
 
 def test_login_unknown_user_has_error_shape(client):
@@ -41,6 +42,7 @@ def test_routes_need_a_valid_token(client):
 def test_me_for_brand_and_influencer(client):
     brand = client.get("/me", headers=login(client, "usr_brand_volt")).json()
     assert brand["user"]["role"] == "BRAND" and "influencer" not in brand
+    assert brand["platformFeePct"] == 10.0
     inf = client.get("/me", headers=login(client, "usr_inf_andrei")).json()
     assert inf["influencer"]["handle"] == "@andrei.vibes"
     Influencer.model_validate(inf["influencer"])

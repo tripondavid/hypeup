@@ -1,4 +1,4 @@
-import { WalletScreen } from "@/components/influencer";
+import { WalletScreen } from "@/components/wallet";
 
 export default function Page() {
   return <WalletScreen />;

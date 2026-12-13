@@ -1,6 +1,6 @@
 import {
   RULE_KEYS, type AuditScorecard, type BlindOffer, type Campaign, type CampaignRules, type EventClip, type Footage, type Influencer,
-  type LedgerEntry, type RuleCheckResult, type RuleKey, type RuleResult, type Submission, type User,
+  type LedgerEntry, type ReframeMethod, type RuleCheckResult, type RuleKey, type RuleResult, type Submission, type User,
 } from "@contracts/types";
 import campaigns from "@contracts/fixtures/campaigns.json";
 import influencers from "@contracts/fixtures/influencers.json";
@@ -11,6 +11,7 @@ import { RULE_NAMES } from "./format";
 export type Db = {
   users: User[]; campaigns: Campaign[]; influencers: Influencer[]; offers: BlindOffer[]; submissions: Submission[];
   scorecards: AuditScorecard[]; ledger: LedgerEntry[]; footage: Footage[]; clips: EventClip[]; durations: Record<string, number>;
+  clipJobs?: Record<string, { readyAt: number; reframeOverride?: ReframeMethod }>;
 };
 
 // Where the VOLT logo really is in festival-fixture.mp4, measured on the frames.
@@ -63,7 +64,7 @@ export function seed(now: number): Db {
     rules: RULES, createdAt: at(-6), endsAt: at(8),
   };
   const db: Db = {
-    ...structuredClone(shared), offers: [], submissions: [], scorecards: [], footage: [], clips: [], durations: {},
+    ...structuredClone(shared), offers: [], submissions: [], scorecards: [], footage: [], clips: [], durations: {}, clipJobs: {},
   };
   db.campaigns.push(campus);
   db.ledger.push({ id: "led_lock_campus", campaignId: campus.id, type: "LOCK", amountEur: 80, createdAt: campus.createdAt });

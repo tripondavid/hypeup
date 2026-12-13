@@ -73,7 +73,9 @@ export function submissionState(row: Submission, viewer: "BRAND" | "INFLUENCER")
     case "REJECTED": return { label: "Not approved", tone: "bad", hint: brand ? "At least one rule failed, so the budget stays held." : "Fix the failed rules below, then send a new video." };
     case "VERIFIED":
       if (row.payoutStatus === "AWAITING_BUDGET") return { label: "Passed, not paid yet", tone: "wait", hint: brand ? "This video passed but the budget is used up. Top up to pay it." : "Your video passed. You’re paid as soon as the brand adds budget." };
-      if (row.payoutStatus === "LIMIT_REACHED") return { label: "Passed, limit reached", tone: "muted", hint: "This influencer already has the maximum number of paid videos for the event." };
+      if (row.payoutStatus === "LIMIT_REACHED") return { label: "Passed, limit reached", tone: "muted", hint: brand
+        ? "This influencer already has the maximum number of paid videos for the event."
+        : "Your video passed, but you’ve already been paid for as many videos as this event allows each creator." };
       if (row.payoutStatus !== "PAID") return { label: "Verified", tone: "wait", hint: "Payment hasn’t been confirmed yet." };
       return { label: "Verified and paid", tone: "good", hint: brand ? "Every rule passed and the influencer was paid." : "Every rule passed and the money is in your wallet." };
   }

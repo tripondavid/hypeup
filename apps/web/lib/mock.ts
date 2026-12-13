@@ -1,15 +1,19 @@
 import {
-  RULE_KEYS, type AuditScorecard, type Campaign, type EventClip, type RuleCheckResult, type RuleKey, type RuleResult,
-  type BrandAnalytics, type EventResults, type Influencer, type InfluencerAnalytics, type LedgerEntry, type RejectionReason,
-  type Submission, type SuggestedInfluencer, type Tag, type TimelinePoint, type User,
+  RULE_KEYS, type AspectRatio, type AuditScorecard, type Campaign, type ClipMode, type ClipVisibility,
+  type EventClip, type EventRule, type ReframeGeometry, type ReframeMethod, type RuleCheckResult, type RuleKey, type RuleResult,
+  type BenchmarkRow, type BrandAnalytics, type EventResults, type PlatformAnalytics, type InfluencerAnalytics, type LedgerEntry, type RejectionReason, type Submission, type TimelinePoint,
+  type Influencer, type SuggestedInfluencer, type Tag, type TrackedBoxSample, type TranscriptWord, type User,
 } from "@contracts/types";
-import type { AnalyticsFilter, Api, NewCampaign, NewOffer, NewSubmission, PublishResult, PublishStatus, TikTokConnection, YouTubeConnection } from "./api";
+import type { AnalyzeClipInput, AnalyticsFilter, Api, EditClipInput, MakeClipsOptions, ManualClipInput, NewCampaign, NewOffer, NewRule, NewSubmission,
+  PublishResult, PublishStatus, TikTokConnection, YouTubeConnection } from "./api";
 import { ApiError } from "./errors";
+import { freeMoney, ruleOf } from "./event-rules";
 import { cents, percent, RULE_NAMES } from "./format";
 import { clearMedia, saveMedia, videoLength } from "./media";
 import { emv, FRAMES, LOGO_AREA, seed, type Db } from "./mock-seed";
 import { approval, earnings } from "./payouts";
 import { disclosed, mentions, missingHashtags } from "./rules";
+import { MAX_SEC, MIN_SEC } from "./timeline";
 
 // The whole product without a server: same rules for money and statuses as contracts/api.md.
 // Caption and length checks are real. Speech, logo and view numbers are samples, and the screens say so.
@@ -52,7 +56,7 @@ export class MockApi implements Api {
   private async query<T>(answer: (db: Db, user: User) => T, ms = 120): Promise<T> {
     await this.wait(ms);
     const db = this.read();
-    const user = db.users.find(row => row.id === this.token());
+    const user = db.users.find(row => row.id === this.token()) ?? (this.token() === TEAM.id ? TEAM : undefined);
     if (!user) throw new ApiError(401, "UNAUTHORIZED", "Sign in to continue.");
     return answer(db, user);
   }
@@ -71,7 +75,7 @@ export class MockApi implements Api {
 
   async login(userId: string) {
     await this.wait(120);
-    const user = this.read().users.find(row => row.id === userId);
+    const user = this.read().users.find(row => row.id === userId) ?? (userId === TEAM.id ? TEAM : undefined);
     if (!user) throw new ApiError(404, "UNKNOWN_USER", "This account doesn’t exist.");
     return { token: user.id, user };
   }
@@ -86,9 +90,10 @@ export class MockApi implements Api {
     if (Date.parse(data.endsAt) <= this.now()) throw new ApiError(400, "BAD_REQUEST", "The end date must be in the future.");
     const logoUrl = await saveMedia(logo);
     return this.change((db, user) => {
-      const budgetEur = cents(data.maxVideos * data.payoutPerVideoEur);
+      const extraRules = data.extraRules?.map(fundRule);
+      const budgetEur = cents(data.maxVideos * data.payoutPerVideoEur + (extraRules ?? []).reduce((sum, rule) => sum + rule.budgetEur, 0));
       const campaign: Campaign = {
-        ...data, id: newId("camp"), brandId: user.id, orgName: user.displayName, logoUrl, status: "OPEN",
+        ...data, extraRules, id: newId("camp"), brandId: user.id, orgName: user.displayName, logoUrl, status: "OPEN",
         budgetEur, escrowRemainingEur: budgetEur, committedEur: 0, createdAt: this.stamp(),
       };
       db.campaigns.unshift(campaign);
@@ -101,14 +106,44 @@ export class MockApi implements Api {
   }
   campaign(id: string) { return this.query(db => find(db.campaigns, id, "event")); }
 
-  topUp(id: string, amountEur: number, addVideos?: number) {
+  async setCover(id: string, cover: File) {
+    const coverUrl = await saveMedia(cover);
+    return this.change((db, user) => {
+      const campaign = find(db.campaigns, id, "event");
+      if (campaign.brandId !== user.id) throw new ApiError(403, "FORBIDDEN", "Only the event’s brand can do this.");
+      campaign.coverUrl = coverUrl;
+      return campaign;
+    });
+  }
+
+  addRule(id: string, data: NewRule) {
+    return this.change((db, user) => {
+      const campaign = find(db.campaigns, id, "event");
+      if (campaign.brandId !== user.id) throw new ApiError(403, "FORBIDDEN", "Only the event’s brand can do this.");
+      this.requireOpen(campaign);
+      const rule = fundRule(data);
+      campaign.extraRules = [...campaign.extraRules ?? [], rule];
+      campaign.budgetEur = cents(campaign.budgetEur + rule.budgetEur);
+      campaign.escrowRemainingEur = cents(campaign.escrowRemainingEur + rule.budgetEur);
+      this.record(db, id, "LOCK", rule.budgetEur);
+      return campaign;
+    });
+  }
+
+  topUp(id: string, amountEur: number, addVideos?: number, ruleId?: string) {
     return this.change(db => {
       const campaign = find(db.campaigns, id, "event");
       this.requireOpen(campaign);
       if (!(amountEur > 0)) throw new ApiError(400, "BAD_REQUEST", "Enter an amount above €0.");
       campaign.budgetEur = cents(campaign.budgetEur + amountEur);
       campaign.escrowRemainingEur = cents(campaign.escrowRemainingEur + amountEur);
-      campaign.maxVideos += addVideos ?? Math.floor(Math.round(amountEur * 100) / Math.round(campaign.payoutPerVideoEur * 100));
+      const extra = ruleId ? find(campaign.extraRules ?? [], ruleId, "rule") : undefined;
+      if (extra) {
+        extra.budgetEur = cents(extra.budgetEur + amountEur);
+        extra.escrowRemainingEur = cents(extra.escrowRemainingEur + amountEur);
+      }
+      const topped = extra ?? campaign;
+      topped.maxVideos += addVideos ?? Math.floor(Math.round(amountEur * 100) / Math.round(topped.payoutPerVideoEur * 100));
       this.record(db, id, "LOCK", amountEur);
       db.submissions.filter(row => row.campaignId === id && row.payoutStatus === "AWAITING_BUDGET")
         .sort((a, b) => a.submittedAt.localeCompare(b.submittedAt)).forEach(row => this.pay(db, row));
@@ -141,11 +176,12 @@ export class MockApi implements Api {
       if (db.offers.some(row => row.campaignId === offer.campaignId && row.influencerId === offer.influencerId && row.status === "PENDING")) {
         throw new ApiError(409, "OFFER_PENDING", "This influencer already has an offer waiting for this event.");
       }
-      const freeEur = free(campaign);
+      if (offer.ruleId) find(campaign.extraRules ?? [], offer.ruleId, "rule");
+      const freeEur = freeMoney(ruleOf(campaign, offer.ruleId));
       if (offer.offeredPayoutEur > freeEur) {
         throw new ApiError(409, "BUDGET_EXHAUSTED", "The event’s budget is used up.", { freeEur, neededEur: offer.offeredPayoutEur });
       }
-      campaign.committedEur = cents(campaign.committedEur + offer.offeredPayoutEur);
+      promise(campaign, offer.ruleId, offer.offeredPayoutEur);
       const row = {
         ...offer, id: newId("offer"), influencerHandle: find(db.influencers, offer.influencerId, "influencer").handle,
         status: "PENDING" as const, createdAt: this.stamp(),
@@ -169,8 +205,7 @@ export class MockApi implements Api {
       if (offer.status !== "PENDING") throw new ApiError(409, "OFFER_ANSWERED", "This offer was already answered.");
       offer.status = answer === "accept" ? "ACCEPTED" : "DECLINED";
       if (answer === "decline") {
-        const campaign = find(db.campaigns, offer.campaignId, "event");
-        campaign.committedEur = cents(campaign.committedEur - offer.offeredPayoutEur);
+        promise(find(db.campaigns, offer.campaignId, "event"), offer.ruleId, -offer.offeredPayoutEur);
       }
       return offer;
     });
@@ -181,7 +216,7 @@ export class MockApi implements Api {
       if (campaign.brandId !== user.id) throw new ApiError(403, "FORBIDDEN", "Only the event’s brand can do this.");
       if (offer.status !== "PENDING") throw new ApiError(409, "OFFER_ANSWERED", "This offer was already answered.");
       offer.status = "WITHDRAWN";
-      campaign.committedEur = cents(campaign.committedEur - offer.offeredPayoutEur);
+      promise(campaign, offer.ruleId, -offer.offeredPayoutEur);
       return offer;
     });
   }
@@ -191,13 +226,17 @@ export class MockApi implements Api {
     const videoUrl = await saveMedia(video);
     return this.change((db, user) => {
       const influencer = this.profile(db, user);
-      this.requireOpen(find(db.campaigns, data.campaignId, "event"));
+      const event = find(db.campaigns, data.campaignId, "event");
+      this.requireOpen(event);
+      // A video for an offer follows the offer's rule.
+      const ruleId = data.offerId ? db.offers.find(row => row.id === data.offerId)?.ruleId : data.ruleId;
+      if (ruleId) find(event.extraRules ?? [], ruleId, "rule");
       if (data.offerId && !db.offers.some(row => row.id === data.offerId && row.influencerId === influencer.id
         && row.campaignId === data.campaignId && row.status === "ACCEPTED")) {
         throw new ApiError(409, "OFFER_NOT_ACCEPTED", "Accept the offer before sending a video for it.");
       }
       if (data.offerId && db.submissions.some(row => row.offerId === data.offerId && row.status !== "REJECTED")) throw new ApiError(409, "OFFER_USED", "You already sent a video for this offer.");
-      const row: Submission = { ...data, id: newId("sub"), influencerId: influencer.id, videoUrl, submittedAt: this.stamp(), status: "PENDING" };
+      const row: Submission = { ...data, ruleId, id: newId("sub"), influencerId: influencer.id, videoUrl, submittedAt: this.stamp(), status: "PENDING" };
       db.submissions.unshift(row);
       db.durations[row.id] = duration;
       return row;
@@ -212,7 +251,7 @@ export class MockApi implements Api {
       const row = find(db.submissions, id, "video");
       if (row.status !== "AWAITING_METRICS") throw new ApiError(409, "NOT_WAITING", "This video isn’t waiting for views.");
       const card = db.scorecards.find(entry => entry.submissionId === id)!;
-      const needed = find(db.campaigns, row.campaignId, "event").rules.minViews ?? 0;
+      const needed = ruleOf(find(db.campaigns, row.campaignId, "event"), row.ruleId).rules.minViews ?? 0;
       const views = Math.round(needed * 1.28), likes = Math.round(views * 0.071), comments = Math.round(views * 0.004);
       Object.assign(card, {
         status: "VERIFIED", emvEur: emv(card.platform, views, likes, comments),
@@ -245,6 +284,45 @@ export class MockApi implements Api {
   ledger(campaignId: string) { return this.query(db => db.ledger.filter(row => row.campaignId === campaignId)); }
   myLedger() {
     return this.query((db, user) => db.ledger.filter(row => row.type === "RELEASE" && row.influencerId === this.profile(db, user).id));
+  }
+
+  exportClips(): Promise<void> {
+    return this.query(() => { throw new ApiError(503, "NEEDS_SERVER", "Exports are made by the HypeUp server. They aren’t available in offline mode."); });
+  }
+
+  platformAnalytics(filter: AnalyticsFilter = {}) {
+    return this.query((db, user): PlatformAnalytics => {
+      if (user.role !== "ADMIN") throw new ApiError(403, "FORBIDDEN", "Only the HypeUp team can see platform analytics.");
+      const since = sinceDay(this.now(), filter.days);
+      const all = summarize(db, db.campaigns, true, since);
+      const videos = db.submissions.filter(row => !since || row.submittedAt >= since);
+      const money = db.ledger.filter(row => !since || row.createdAt >= since);
+      const sum = (rows: LedgerEntry[], type: string) => cents(rows.filter(row => row.type === type).reduce((total, row) => total + row.amountEur, 0));
+      const paid = new Set(money.filter(row => row.type === "RELEASE").map(row => row.submissionId));
+      const passed = videos.filter(row => row.status === "VERIFIED").length;
+      const decided = passed + all.videosRejected;
+      const tags = [...new Set([...db.campaigns.flatMap(row => row.tags), ...db.influencers.flatMap(row => row.tags)])]
+        .map(tag => ({ tag, events: db.campaigns.filter(row => row.tags.includes(tag)).length, creators: db.influencers.filter(row => row.tags.includes(tag)).length }))
+        .sort((a, b) => b.events + b.creators - a.events - a.creators).slice(0, 6);
+      return {
+        brands: db.users.filter(row => row.role === "BRAND").length, creators: db.influencers.length, events: db.campaigns.length,
+        openEvents: db.campaigns.filter(row => row.status === "OPEN").length,
+        videosReceived: all.videosReceived, videosPaid: all.videosPaid, videosRejected: all.videosRejected, videosWaiting: all.videosWaiting,
+        ...(decided && { passRatePct: Math.round(1000 * passed / decided) / 10 }), ...(all.avgCheckSec !== undefined && { avgCheckSec: all.avgCheckSec }),
+        budgetEur: sum(db.ledger, "LOCK"), heldEur: all.heldEur, paidToCreatorsEur: sum(money, "RELEASE"), feesEur: sum(money, "FEE"),
+        refundedEur: sum(db.ledger, "REFUND"), clips: all.clips, recordings: all.recordings,
+        topRejectionReasons: all.topRejectionReasons, topTags: tags,
+        platforms: (["TIKTOK", "INSTAGRAM"] as const).map(platform => ({ platform,
+          creators: db.influencers.filter(row => row.platform === platform).length, videos: videos.filter(row => row.platform === platform).length })),
+        data: { accounts: db.users.length, creatorProfiles: db.influencers.length, events: db.campaigns.length, offers: db.offers.length,
+          videos: db.submissions.length, scorecards: db.scorecards.length, transcripts: db.scorecards.filter(card => card.transcript).length,
+          recordings: db.footage.length, clips: db.clips.length, ledgerRows: db.ledger.length, storageMb: 0 },
+        timeline: timeline(this.now(), videos, money.filter(row => row.type === "FEE"), paid, filter.days),
+        ...rankings(db, videos, money, paid),
+        ...business(db, videos, money, paid, since),
+        benchmarks: benchmarks(db, videos, money, paid, 5), benchmarkMinCreators: 5,
+      };
+    });
   }
 
   mySubmissions() {
@@ -308,37 +386,160 @@ export class MockApi implements Api {
     });
   }
 
+  footage(campaignId: string) {
+    return this.query((db, user) => {
+      if (find(db.campaigns, campaignId, "event").brandId !== user.id) {
+        throw new ApiError(403, "FORBIDDEN", "Only the event’s brand can do this.");
+      }
+      return db.footage.filter(row => row.campaignId === campaignId).reverse();
+    });
+  }
   async uploadFootage(campaignId: string, video: File) {
     const durationSec = await videoLength(video);
     const videoUrl = await saveMedia(video);
-    return this.change(db => {
+    return this.change((db, user) => {
+      if (find(db.campaigns, campaignId, "event").brandId !== user.id) {
+        throw new ApiError(403, "FORBIDDEN", "Only the event’s brand can do this.");
+      }
       const row = { id: newId("foot"), campaignId, videoUrl, durationSec, uploadedAt: this.stamp() };
       db.footage.push(row);
       return row;
     });
   }
-  makeClips(footageId: string, mode: EventClip["mode"]) {
-    return this.change(db => {
-      const { campaignId } = find(db.footage, footageId, "footage");
-      // Cut from the rehearsal video in advance. The logo is on screen once, so Sponsor mode has one clip.
+  makeClips(footageId: string, mode: ClipMode, options: MakeClipsOptions = {}) {
+    return this.change((db, user) => {
+      const footage = find(db.footage, footageId, "footage");
+      const campaign = find(db.campaigns, footage.campaignId, "event");
+      if (campaign.brandId !== user.id) throw new ApiError(403, "FORBIDDEN", "Only the event’s brand can do this.");
+      const aspectRatio: AspectRatio = options.aspectRatio ?? "9:16";
+      const maxClips = Math.max(1, Math.min(6, options.maxClips ?? 3));
+      // Preserve MANUAL clips even for the same footage + mode.
+      db.clips = db.clips.filter(row => !(row.footageId === footageId && row.mode === mode && row.origin !== "MANUAL"));
+      // Cut from the rehearsal video in advance.
       const cuts: [file: string, tag: EventClip["reasonTag"], title: string, startSec: number, reason: string][] = mode === "SPONSOR"
-        ? [["sponsor-1", "SPONSOR_VISIBLE", "VOLT on the stage screen", 18.5, "The VOLT logo is on screen."]]
+        ? [
+          ["sponsor-1", "SPONSOR_VISIBLE", "VOLT on the stage screen", 18.5, "The VOLT logo glides across the main stage screen."],
+          ["highlight-1", "CROWD_PEAK", "Stage banner & crowd cheer", 6, "Fans cheer under the lit VOLT stage banner."],
+        ]
         : [
-          ["highlight-1", "CROWD_PEAK", "The loudest moment", 18.5, "The sound is at its loudest here."],
-          ["highlight-2", "CHORUS_DROP", "The first drop", 6, "The music drops for the first time."],
-          ["highlight-3", "ARTIST_MOMENT", "The closing moment", 36, "The show reaches its closing moment."],
+          ["highlight-1", "CROWD_PEAK", "The loudest moment", 18.5, "150,000 fans erupt as the beat hits."],
+          ["highlight-2", "CHORUS_DROP", "The first drop", 6, "The music drops for the first time under bright pyro."],
+          ["highlight-3", "ARTIST_MOMENT", "The closing moment", 36, "The show reaches its emotional closing moment."],
         ];
-      const clips = cuts.map(([file, reasonTag, title, startSec, reason]): EventClip => ({
-        id: newId("clip"), campaignId, footageId, title, mode, reasonTag, startSec, endSec: startSec + 12, reason,
-        aspectRatio: "9:16", reframe: mode === "SPONSOR" ? "LOGO_AWARE_CROP" : "FIT_BLUR_PAD", clipUrl: `/demo/${file}.mp4`,
-      }));
+      const clips = cuts.slice(0, maxClips).map(([file, reasonTag, title, startSec, reason]): EventClip => {
+        const endSec = Math.min(footage.durationSec, startSec + 12);
+        const span = Math.max(MIN_SEC, endSec - startSec);
+        const reframe: ReframeMethod = mode === "SPONSOR" ? "LOGO_AWARE_CROP" : aspectRatio === "9:16" ? "FIT_BLUR_PAD" : "CENTER_CROP";
+        const analysis = mockClipAnalysis(campaign.rules.targetBrandName, span, aspectRatio, reframe, mode);
+        return {
+          id: newId("clip"), campaignId: campaign.id, footageId, title, mode, reasonTag,
+          startSec, endSec, reason, ...(options.phrase && { phrase: options.phrase }),
+          aspectRatio, reframe, clipUrl: `/demo/${file}.mp4`,
+          origin: "AI", status: "READY", visibility: "SHARED_WITH_CREATORS",
+          ...analysis,
+        };
+      });
       db.clips.push(...clips);
       return clips;
-    }, 2600);
+    }, 1200);
   }
-  clips(campaignId: string) { return this.query(db => db.clips.filter(row => row.campaignId === campaignId)); }
-  editClip(id: string, change: { hookText: string }) {
-    return this.change(db => Object.assign(find(db.clips, id, "clip"), { hookText: change.hookText || undefined }), 700);
+  createManualClip(footageId: string, body: ManualClipInput) {
+    return this.change((db, user) => {
+      const footage = find(db.footage, footageId, "footage");
+      const campaign = find(db.campaigns, footage.campaignId, "event");
+      if (campaign.brandId !== user.id) throw new ApiError(403, "FORBIDDEN", "Only the event’s brand can do this.");
+      const duration = body.endSec - body.startSec;
+      if (body.startSec < 0 || body.endSec <= body.startSec || body.endSec > footage.durationSec + 0.05 || duration < MIN_SEC - 0.05 || duration > MAX_SEC + 0.05) {
+        throw new ApiError(422, "VALIDATION_ERROR", `Manual clips must fit within the footage and stay ${MIN_SEC}–${MAX_SEC} s long.`);
+      }
+      const mode: ClipMode = body.mode ?? "HIGHLIGHTS";
+      const aspectRatio: AspectRatio = body.aspectRatio ?? "9:16";
+      const id = newId("clip");
+      const clip: EventClip = {
+        id, campaignId: campaign.id, footageId: footage.id,
+        title: (body.title ?? "").trim() || `Manual clip (${body.startSec.toFixed(1)}s–${body.endSec.toFixed(1)}s)`,
+        mode, reasonTag: mode === "SPONSOR" ? "SPONSOR_VISIBLE" : "HUMAN_CONNECTION",
+        reason: "Added manually in Clip Studio",
+        startSec: Math.round(body.startSec * 1000) / 1000,
+        endSec: Math.round(body.endSec * 1000) / 1000,
+        ...(body.hookText?.trim() && { hookText: body.hookText.trim() }),
+        aspectRatio, reframe: "CENTER_CROP", clipUrl: `/demo/${mode === "SPONSOR" ? "sponsor-1" : "highlight-1"}.mp4`,
+        origin: "MANUAL", status: body.autoAnalyze === false ? "RENDERING" : "ANALYZING", visibility: "PRIVATE_BRAND",
+      };
+      db.clips.push(clip);
+      db.clipJobs = db.clipJobs ?? {};
+      db.clipJobs[id] = { readyAt: this.now() + 900 };
+      return clip;
+    });
+  }
+  analyzeClip(clipId: string, body: AnalyzeClipInput = {}) {
+    return this.change((db, user) => {
+      const clip = find(db.clips, clipId, "clip");
+      if (find(db.campaigns, clip.campaignId, "event").brandId !== user.id) {
+        throw new ApiError(403, "FORBIDDEN", "This clip belongs to another brand's event");
+      }
+      clip.status = "ANALYZING";
+      db.clipJobs = db.clipJobs ?? {};
+      db.clipJobs[clip.id] = { readyAt: this.now() + 900, reframeOverride: body.reframeOverride };
+      return clip;
+    });
+  }
+  clips(campaignId: string) {
+    return this.query((db, user) => {
+      const campaign = find(db.campaigns, campaignId, "event");
+      const rows = db.clips.filter(row => row.campaignId === campaignId);
+      if (user.role === "BRAND") {
+        if (campaign.brandId !== user.id) throw new ApiError(403, "FORBIDDEN", "This event belongs to another brand.");
+        return rows;
+      }
+      return rows.filter(row => row.visibility !== "PRIVATE_BRAND" && (row.status ?? "READY") === "READY");
+    });
+  }
+  editClip(id: string, change: EditClipInput) {
+    return this.change((db, user) => {
+      const clip = find(db.clips, id, "clip");
+      const campaign = find(db.campaigns, clip.campaignId, "event");
+      if (campaign.brandId !== user.id) throw new ApiError(403, "FORBIDDEN", "This clip belongs to another brand's event");
+      const footage = db.footage.find(row => row.id === clip.footageId);
+      const nextStart = change.startSec ?? clip.startSec;
+      const nextEnd = change.endSec ?? clip.endSec;
+      const duration = nextEnd - nextStart;
+      if (nextStart < 0 || nextEnd <= nextStart || duration < MIN_SEC - 0.05 || duration > MAX_SEC + 0.05) {
+        throw new ApiError(422, "VALIDATION_ERROR", `Clips must stay ${MIN_SEC}–${MAX_SEC} s long.`);
+      }
+      if (footage && nextEnd > footage.durationSec + 0.05) {
+        throw new ApiError(400, "BAD_REQUEST", "The clip cannot end after the footage.");
+      }
+      const trimChanged = Math.abs(nextStart - clip.startSec) > 0.05 || Math.abs(nextEnd - clip.endSec) > 0.05;
+      if (change.title !== undefined && change.title.trim()) clip.title = change.title.trim();
+      if (change.reason !== undefined) clip.reason = change.reason.trim() || undefined;
+      if (change.hookText !== undefined) clip.hookText = change.hookText.trim() || undefined;
+      if (change.aspectRatio !== undefined) clip.aspectRatio = change.aspectRatio;
+      if (change.reframe !== undefined) clip.reframe = change.reframe;
+      clip.startSec = Math.round(nextStart * 1000) / 1000;
+      clip.endSec = Math.round(nextEnd * 1000) / 1000;
+      if (trimChanged && change.reanalyze !== false) {
+        clip.status = "ANALYZING";
+        db.clipJobs = db.clipJobs ?? {};
+        db.clipJobs[clip.id] = { readyAt: this.now() + 900, reframeOverride: change.reframe };
+      } else if (change.aspectRatio !== undefined || change.reframe !== undefined || trimChanged) {
+        const span = Math.max(MIN_SEC, clip.endSec - clip.startSec);
+        const reframe = change.reframe ?? clip.reframe;
+        clip.reframe = reframe;
+        clip.reframeGeometry = mockReframeGeometry(span, clip.aspectRatio, reframe);
+      }
+      return clip;
+    }, 350);
+  }
+  setClipVisibility(clipId: string, visibility: ClipVisibility) {
+    return this.change((db, user) => {
+      const clip = find(db.clips, clipId, "clip");
+      if (find(db.campaigns, clip.campaignId, "event").brandId !== user.id) {
+        throw new ApiError(403, "FORBIDDEN", "This clip belongs to another brand's event");
+      }
+      clip.visibility = visibility;
+      return clip;
+    });
   }
 
   deleteClip(id: string) {
@@ -348,6 +549,7 @@ export class MockApi implements Api {
         throw new ApiError(403, "FORBIDDEN", "This clip belongs to another brand's event");
       }
       db.clips = db.clips.filter(row => row.id !== id);
+      if (db.clipJobs) delete db.clipJobs[id];
     });
   }
 
@@ -367,8 +569,10 @@ export class MockApi implements Api {
     if (!check.price) { row.payoutStatus = check.topUp ? "AWAITING_BUDGET" : "LIMIT_REACHED"; return; }
     const price = check.price;
     const { fee, net } = earnings(price);
+    const extra = campaign.extraRules?.find(rule => rule.id === (offer ? offer.ruleId : row.ruleId));
     campaign.escrowRemainingEur = cents(campaign.escrowRemainingEur - price);
-    if (offer) campaign.committedEur = cents(campaign.committedEur - price);
+    if (extra) extra.escrowRemainingEur = cents(extra.escrowRemainingEur - price);
+    if (offer) promise(campaign, offer.ruleId, -price);
     const influencer = find(db.influencers, row.influencerId, "influencer");
     influencer.walletBalanceEur = cents(influencer.walletBalanceEur + net);
     this.record(db, campaign.id, "RELEASE", net, row);
@@ -387,13 +591,35 @@ export class MockApi implements Api {
       if (age >= AUDIT_MS) { this.audit(db, row); changed = true; }
       else if (age >= QUEUED_MS && row.status === "PENDING") { row.status = "AUDITING"; changed = true; }
     }
+    if (db.clipJobs) {
+      for (const [clipId, job] of Object.entries(db.clipJobs)) {
+        if (this.now() < job.readyAt) continue;
+        const clip = db.clips.find(entry => entry.id === clipId);
+        if (clip) {
+          const campaign = db.campaigns.find(entry => entry.id === clip.campaignId);
+          const brandName = campaign?.rules.targetBrandName ?? "VOLT";
+          const span = Math.max(MIN_SEC, clip.endSec - clip.startSec);
+          const reframe = job.reframeOverride ?? (clip.reframe === "CENTER_CROP" && clip.aspectRatio === "9:16"
+            ? "LOGO_AWARE_CROP" : clip.reframe);
+          Object.assign(clip, {
+            status: "READY" as const,
+            reframe,
+            reasonTag: clip.mode === "SPONSOR" ? "SPONSOR_VISIBLE" : "HUMAN_CONNECTION",
+            reason: `Crowd reacts as ${brandName} signage holds frame across ${span.toFixed(1)}s`,
+            ...mockClipAnalysis(brandName, span, clip.aspectRatio, reframe, clip.mode),
+          });
+        }
+        delete db.clipJobs[clipId];
+        changed = true;
+      }
+    }
     return changed;
   }
 
   private audit(db: Db, row: Submission) {
     const campaign = find(db.campaigns, row.campaignId, "event");
     const influencer = find(db.influencers, row.influencerId, "influencer");
-    const { rules } = campaign;
+    const { rules } = ruleOf(campaign, row.ruleId);
     const brand = rules.targetBrandName;
     const duration = db.durations[row.id];
     const transcript = `Suntem la ${campaign.title} cu ${brand}! ${rules.requiredSpokenPhrase ?? "Energia e la maximum în seara asta."}`;
@@ -449,6 +675,7 @@ export class MockApi implements Api {
     return this.query(() => { throw new ApiError(503, "OAUTH_NOT_CONFIGURED", "Connecting YouTube needs the live server. It isn’t available in offline mode."); });
   }
   youtubeDisconnect() { return this.query((): YouTubeConnection => ({ connected: false })); }
+  authConfig() { return Promise.resolve({ clerk: false, demoLogin: true, syntheticDemo: false }); }
   publishStatus(): Promise<PublishStatus> {
     return this.query(() => { throw new ApiError(503, "OAUTH_NOT_CONFIGURED", "Checking TikTok or YouTube needs the live server."); });
   }
@@ -460,13 +687,78 @@ export class MockApi implements Api {
   }
 }
 
-const free = (campaign: Campaign) => cents(campaign.escrowRemainingEur - campaign.committedEur);
+const fundRule = (rule: NewRule): EventRule => {
+  const budgetEur = cents(rule.maxVideos * rule.payoutPerVideoEur);
+  return { ...rule, id: newId("rule"), budgetEur, escrowRemainingEur: budgetEur, committedEur: 0 };
+};
+/** Sets money aside for an offer, or frees it with a negative amount: on the event's total and on the offer's rule. */
+function promise(campaign: Campaign, ruleId: string | undefined, amountEur: number) {
+  campaign.committedEur = cents(campaign.committedEur + amountEur);
+  const rule = campaign.extraRules?.find(row => row.id === ruleId);
+  if (rule) rule.committedEur = cents(rule.committedEur + amountEur);
+}
 const newId = (kind: string) => `${kind}_${crypto.randomUUID().slice(0, 8)}`;
+
+function mockReframeGeometry(spanSec: number, aspectRatio: AspectRatio, method: ReframeMethod): ReframeGeometry {
+  const srcWidth = 1280, srcHeight = 720;
+  const [dstWidth, dstHeight] = aspectRatio === "1:1" ? [720, 720] : aspectRatio === "16:9" ? [1280, 720] : [720, 1280];
+  const targetRatio = dstWidth / dstHeight;
+  const cw = method === "FIT_BLUR_PAD" ? srcWidth : Math.min(srcWidth, Math.round(srcHeight * targetRatio));
+  const ch = srcHeight;
+  const maxX = Math.max(0, srcWidth - cw);
+  const steps = Math.max(2, Math.min(6, Math.round(spanSec / 2) + 1));
+  const cropTrack = Array.from({ length: steps }, (_, i) => {
+    const progress = steps > 1 ? i / (steps - 1) : 0;
+    const x = method === "FIT_BLUR_PAD" ? 0 : Math.round(maxX * (0.25 + 0.5 * progress));
+    return { tSec: Math.round(spanSec * progress * 10) / 10, x, y: 0, w: cw, h: ch };
+  });
+  return { srcWidth, srcHeight, dstWidth, dstHeight, method, cropTrack };
+}
+
+function mockClipAnalysis(brandName: string, spanSec: number, aspectRatio: AspectRatio, reframe: ReframeMethod, mode: ClipMode) {
+  const steps = Math.max(3, Math.min(6, Math.round(spanSec / 2) + 1));
+  const trackedBoxes: TrackedBoxSample[] = Array.from({ length: steps }, (_, i) => {
+    const progress = steps > 1 ? i / (steps - 1) : 0;
+    const tSec = Math.round(spanSec * progress * 10) / 10;
+    const xmin = Math.round(280 + 300 * progress);
+    const xmax = xmin + 180;
+    return {
+      tSec,
+      detections: [{
+        trackId: 1,
+        label: brandName,
+        isCompetitor: false,
+        confidence: Math.round((0.91 + 0.06 * Math.sin(progress * Math.PI)) * 100) / 100,
+        box2d: [420, xmin, 600, xmax],
+        screenAreaPct: 3.2,
+      }],
+    };
+  });
+  const tokens = mode === "SPONSOR"
+    ? ["Look", "at", "that", brandName, "stage", "energy", "tonight!"]
+    : ["Sunwave", "crowd", "going", "wild", "with", brandName, "right", "now!"];
+  const step = Math.min(0.6, spanSec / (tokens.length + 1));
+  const transcriptWords: TranscriptWord[] = tokens.map((word, idx) => ({
+    word,
+    start: Math.round((0.5 + idx * step) * 100) / 100,
+    end: Math.round((0.5 + idx * step + step * 0.85) * 100) / 100,
+    confidence: 0.96,
+  }));
+  return {
+    trackedBoxes,
+    reframeGeometry: mockReframeGeometry(spanSec, aspectRatio, reframe),
+    transcriptSnippet: tokens.join(" "),
+    transcriptWords,
+  };
+}
 function find<T extends { id: string }>(rows: T[], id: string, what: string): T {
   const row = rows.find(entry => entry.id === id);
   if (!row) throw new ApiError(404, "NOT_FOUND", `This ${what} doesn’t exist.`);
   return row;
 }
+
+// The HypeUp team demo account (the api keeps it in team_users).
+const TEAM: User = { id: "usr_team_hypeup", role: "ADMIN", displayName: "HypeUp team" };
 
 // Metrics, same definitions as apps/api/hypeup_api/results.py.
 function reasons(db: Db, rejected: Submission[]): RejectionReason[] {
@@ -519,7 +811,7 @@ function summarize(db: Db, campaigns: Campaign[], totals = false, since?: string
   const rejected = videos.filter(row => row.status === "REJECTED");
   const spent = cents(sum("RELEASE") + sum("FEE"));
   const price = (row: Submission) => db.offers.find(offer => offer.id === row.offerId)?.offeredPayoutEur
-    ?? db.campaigns.find(campaign => campaign.id === row.campaignId)?.payoutPerVideoEur ?? 0;
+    ?? ruleOf(find(db.campaigns, row.campaignId, "event"), row.ruleId).payoutPerVideoEur;
   const cards = db.scorecards.filter(card => ids.has(card.campaignId));
   const { views, emvEur } = reach(db, paid);
   const single = campaigns.length === 1 && !totals ? campaigns[0] : undefined;
@@ -536,4 +828,114 @@ function summarize(db: Db, campaigns: Campaign[], totals = false, since?: string
       ...(views && { costPer1000ViewsEur: cents(spent * 1000 / views) }) }),
     emvEur, recordings: db.footage.filter(row => ids.has(row.campaignId)).length, clips: db.clips.filter(row => ids.has(row.campaignId)).length,
   };
+}
+
+/** Leaderboards, same rules as the api: creators by earnings, brands by spend, events by paid videos. */
+function rankings(db: Db, videos: Submission[], money: LedgerEntry[], paid: Set<string | undefined>) {
+  const add = (map: Map<string, number>, key: string, n: number) => map.set(key, (map.get(key) ?? 0) + n);
+  const earned = new Map<string, number>(), spent = new Map<string, number>(), sent = new Map<string, number>();
+  const paidBy = new Map<string, number>(), paidEvent = new Map<string, number>(), received = new Map<string, number>();
+  const passed = new Map<string, number>(), rejected = new Map<string, number>();
+  for (const row of money) {
+    if (row.type === "RELEASE" && row.influencerId) add(earned, row.influencerId, row.amountEur);
+    if (row.type === "RELEASE" || row.type === "FEE") add(spent, row.campaignId, row.amountEur);
+  }
+  for (const row of videos) {
+    add(sent, row.influencerId, 1); add(received, row.campaignId, 1);
+    if (paid.has(row.id)) { add(paidBy, row.influencerId, 1); add(paidEvent, row.campaignId, 1); }
+    if (row.status === "VERIFIED") add(passed, row.influencerId, 1);
+    if (row.status === "REJECTED") add(rejected, row.influencerId, 1);
+  }
+  const get = (map: Map<string, number>, key: string) => map.get(key) ?? 0;
+  const brandName = (id: string) => db.users.find(user => user.id === id)?.displayName ?? id;
+  const brands = [...new Set(db.campaigns.map(row => row.brandId))].map(brandId => {
+    const events = db.campaigns.filter(row => row.brandId === brandId);
+    return { brandId, name: brandName(brandId), events: events.length,
+      videosPaid: events.reduce((n, row) => n + get(paidEvent, row.id), 0), spentEur: cents(events.reduce((n, row) => n + get(spent, row.id), 0)) };
+  }).sort((a, b) => b.spentEur - a.spentEur || b.videosPaid - a.videosPaid).slice(0, 5);
+  return {
+    topCreators: db.influencers.filter(row => sent.has(row.id))
+      .sort((a, b) => get(earned, b.id) - get(earned, a.id) || get(paidBy, b.id) - get(paidBy, a.id) || get(sent, b.id) - get(sent, a.id))
+      .slice(0, 5).map(row => {
+        const decided = get(passed, row.id) + get(rejected, row.id);
+        return { influencerId: row.id, handle: row.handle, platform: row.platform, videosSent: get(sent, row.id), videosPaid: get(paidBy, row.id),
+          earnedEur: cents(get(earned, row.id)), ...(decided && { passRatePct: Math.round(1000 * get(passed, row.id) / decided) / 10 }) };
+      }),
+    topBrands: brands,
+    topEvents: [...db.campaigns].sort((a, b) => get(paidEvent, b.id) - get(paidEvent, a.id) || get(received, b.id) - get(received, a.id))
+      .slice(0, 5).map(row => ({ campaignId: row.id, title: row.title, brandName: brandName(row.brandId),
+        videosReceived: get(received, row.id), videosPaid: get(paidEvent, row.id), spentEur: cents(get(spent, row.id)) })),
+  };
+}
+
+/** Unit economics, funnel and data coverage, same definitions as the api's platform analytics. */
+function business(db: Db, videos: Submission[], money: LedgerEntry[], paid: Set<string | undefined>, since?: string) {
+  const pct = (part: number, whole: number) => whole ? Math.round(1000 * part / whole) / 10 : undefined;
+  const ids = new Set(videos.map(row => row.id));
+  const cards = db.scorecards.filter(card => ids.has(card.submissionId));
+  const fees = money.filter(row => row.type === "FEE").reduce((sum, row) => sum + row.amountEur, 0);
+  const gmv = fees + money.filter(row => row.type === "RELEASE").reduce((sum, row) => sum + row.amountEur, 0);
+  const aiCostUsd = Math.round(cards.reduce((sum, card) => sum + card.auditCostUsd, 0) * 10000) / 10000;
+  const first = new Map<string, string>();
+  for (const row of videos) if (!first.has(row.campaignId) || row.submittedAt < first.get(row.campaignId)!) first.set(row.campaignId, row.submittedAt);
+  const hours = [...first].flatMap(([id, at]) => {
+    const event = db.campaigns.find(row => row.id === id);
+    return event ? [Math.max(0, (Date.parse(at) - Date.parse(event.createdAt)) / 3_600_000)] : [];
+  }).sort((x, y) => x - y);
+  const mid = Math.floor(hours.length / 2);
+  const median = hours.length ? Math.round((hours.length % 2 ? hours[mid] : (hours[mid - 1] + hours[mid]) / 2) * 10) / 10 : undefined;
+  return {
+    economics: {
+      checks: cards.length, aiCostUsd,
+      ...(cards.length && { aiCostPerCheckUsd: Math.round(aiCostUsd / cards.length * 10000) / 10000 }),
+      ...(paid.size && { aiCostPerPaidVideoUsd: Math.round(aiCostUsd / paid.size * 10000) / 10000,
+        feePerPaidVideoEur: cents(fees / paid.size), checksPerPaidVideo: Math.round(10 * cards.length / paid.size) / 10 }),
+    },
+    funnel: {
+      events: db.campaigns.filter(row => !since || row.createdAt >= since).length, eventsWithVideos: first.size,
+      videosReceived: videos.length, videosPassed: videos.filter(row => row.status === "VERIFIED").length, videosPaid: paid.size,
+      gmvEur: cents(gmv), ...(gmv && { takeRatePct: pct(fees, gmv) }), ...(median !== undefined && { medianHoursToFirstVideo: median }),
+    },
+    coverage: {
+      creators: db.influencers.length, verifiedCreators: 0, ...(db.influencers.length && { verifiedPct: 0 }),
+      videosChecked: cards.length,
+      ...(cards.length && { withMeasuredViewsPct: pct(cards.filter(card => card.metrics.views !== null).length, cards.length),
+        withTranscriptPct: pct(cards.filter(card => card.transcript.trim()).length, cards.length) }),
+      clips: db.clips.length, ...(db.clips.length && { clipsWithTranscriptPct: pct(db.clips.filter(clip => clip.transcriptWords?.length).length, db.clips.length) }),
+      ...(db.influencers.length && { creatorsWithTagsPct: pct(db.influencers.filter(row => row.tags.length).length, db.influencers.length) }),
+    },
+  };
+}
+
+/** Per niche, city and platform, hidden under `floor` creators; same definitions as the api. */
+function benchmarks(db: Db, videos: Submission[], money: LedgerEntry[], paid: Set<string | undefined>, floor: number): BenchmarkRow[] {
+  const gross = new Map<string, number>();
+  for (const row of money) if ((row.type === "RELEASE" || row.type === "FEE") && row.submissionId)
+    gross.set(row.submissionId, (gross.get(row.submissionId) ?? 0) + row.amountEur);
+  const segments = new Map<string, { dimension: BenchmarkRow["dimension"]; segment: string; rows: Submission[] }>();
+  for (const row of videos) {
+    const who = db.influencers.find(item => item.id === row.influencerId);
+    if (!who) continue;
+    const keys: [BenchmarkRow["dimension"], string][] = [...who.tags.map(tag => ["TAG", tag] as [BenchmarkRow["dimension"], string]),
+      ["PLATFORM", who.platform], ...(who.zone ? [["CITY", who.zone] as [BenchmarkRow["dimension"], string]] : [])];
+    for (const [dimension, segment] of keys) {
+      const key = `${dimension}:${segment}`;
+      if (!segments.has(key)) segments.set(key, { dimension, segment, rows: [] });
+      segments.get(key)!.rows.push(row);
+    }
+  }
+  const order = { TAG: 0, CITY: 1, PLATFORM: 2 };
+  return [...segments.values()].map(({ dimension, segment, rows }): BenchmarkRow => {
+    const creators = new Set(rows.map(row => row.influencerId)).size;
+    if (creators < floor) return { dimension, segment, hidden: true };
+    const passed = rows.filter(row => row.status === "VERIFIED").length;
+    const rejected = rows.filter(row => row.status === "REJECTED");
+    const prices = rows.filter(row => paid.has(row.id) && gross.get(row.id)).map(row => gross.get(row.id)!).sort((a, b) => a - b);
+    const mid = Math.floor(prices.length / 2);
+    const reasons1 = reasons(db, rejected);
+    return { dimension, segment, creators, videos: rows.length,
+      ...(passed + rejected.length && { passRatePct: Math.round(1000 * passed / (passed + rejected.length)) / 10 }),
+      ...(prices.length && { medianCostPerPaidVideoEur: cents(prices.length % 2 ? prices[mid] : (prices[mid - 1] + prices[mid]) / 2) }),
+      ...(reasons1.length && { topRejectionReason: reasons1[0].label }) };
+  }).sort((a, b) => order[a.dimension] - order[b.dimension] || Number(!!a.hidden) - Number(!!b.hidden) || (b.videos ?? 0) - (a.videos ?? 0));
 }

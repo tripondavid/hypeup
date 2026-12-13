@@ -66,6 +66,12 @@ def brand_user(user: User = Depends(current_user)) -> User:
     return user
 
 
+def team_user(user: User = Depends(current_user)) -> User:
+    if user.role != "ADMIN":
+        raise forbidden("Only the HypeUp team can see platform analytics")
+    return user
+
+
 def influencer_user(user: User = Depends(current_user)) -> User:
     if user.role != "INFLUENCER":
         raise forbidden("Only influencer accounts can do this")

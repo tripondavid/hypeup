@@ -84,13 +84,13 @@ def test_demo_login_is_off_on_a_public_deployment(clerk_app, tmp_path):
     from hypeup_api.auth import make_token
     forged = {"Authorization": "Bearer " + make_token("usr_brand_volt", app.state.settings.token_secret)}
     assert client.get("/me", headers=forged).status_code == 401  # old demo tokens stop working too
-    assert client.get("/auth/config").json() == {"clerk": True, "demoLogin": False}
+    assert client.get("/auth/config").json() == {"clerk": True, "demoLogin": False, "syntheticDemo": False}
 
 
 def test_demo_login_still_works_locally(tmp_path):
     client, _ = make(tmp_path)  # defaults: no Clerk, demo login on
     assert client.get("/me", headers=auth(client, "usr_brand_volt")).json()["user"]["id"] == "usr_brand_volt"
-    assert client.get("/auth/config").json() == {"clerk": False, "demoLogin": True}
+    assert client.get("/auth/config").json() == {"clerk": False, "demoLogin": True, "syntheticDemo": False}
 
 
 def test_clerk_brand_owns_only_its_events(clerk_app):

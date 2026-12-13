@@ -10,7 +10,7 @@ import {
   ArrowsOutSimple, SealCheck, TiktokLogo, UsersThree, Wallet, FilmStrip, X, List,
 } from "@phosphor-icons/react";
 import type { AccountRole } from "@contracts/types";
-import { ACCOUNTS } from "@/lib/accounts";
+import { ACCOUNTS, TEAM_ACCOUNT } from "@/lib/accounts";
 import { api, clerkEnabled, isMock, writeSession } from "@/lib/api";
 import { PLATFORM } from "@/lib/format";
 import { ClerkGate, ClerkRoleActions } from "./clerk-auth";
@@ -98,11 +98,19 @@ export function Landing() {
   // One-click demo accounts only locally (or offline); a public site with Clerk uses real sign-in only.
   // Without Clerk configured they stay, or nobody could sign in.
   const [demo, setDemo] = useState(isMock || !clerkEnabled);
-  useEffect(() => { if (["localhost", "127.0.0.1"].includes(window.location.hostname)) setDemo(true); }, []);
+  const [jury, setJury] = useState<{ synthetic: boolean }>();
+  useEffect(() => {
+    if (["localhost", "127.0.0.1"].includes(window.location.hostname)) setDemo(true);
+    // The public demo for the jury: the server says whether one-click demo accounts are switched on.
+    api.authConfig().then(config => {
+      if (config.demoLogin) setDemo(true);
+      if (config.demoLogin && config.clerk) setJury({ synthetic: !!config.syntheticDemo });
+    }).catch(() => undefined);
+  }, []);
 
   const signIn = (userId: string, role: AccountRole) => run(async () => {
     writeSession(await api.login(userId));
-    router.push(role === "BRAND" ? "/brand" : "/influencer");
+    router.push(role === "BRAND" ? "/brand" : role === "ADMIN" ? "/admin" : "/influencer");
   });
 
   function accounts(role: AccountRole) {
@@ -150,6 +158,15 @@ export function Landing() {
       </section>
       <section id="accounts" className="role-section" tabIndex={-1} aria-labelledby="role-title">
         <h2 id="role-title">Choose your side<span>.</span></h2>
+        {jury && <aside className="jury-guide" aria-label="For the jury">
+          <strong>Judging HypeUp? Try it in one click, no sign-up:</strong>
+          <ol>
+            <li><b>Brand:</b> {jury.synthetic ? <button type="button" className="text-button" disabled={busy} onClick={() => signIn("usr_syn_brand_lumo", "BRAND")}>Continue as Lumo Sparkling</button> : "Continue as VOLT Energy"} → Analytics, an event’s videos and their AI scorecards, Clip Studio → Export.</li>
+            <li><b>Creator:</b> Continue as Andrei → pick an event, send a short MP4 and watch the AI check it; Wallet and Analytics.</li>
+            <li><b>HypeUp team:</b> <button type="button" className="text-button" disabled={busy} onClick={() => signIn(TEAM_ACCOUNT, "ADMIN")}>Open the platform view</button> → unit economics, funnel, benchmarks.</li>
+          </ol>
+          <small>{jury.synthetic ? "Demo data is synthetic: every brand, creator and number in it is invented. " : ""}AI checks run in demo mode here (no paid AI calls). Real sign-in with Google, and TikTok / YouTube connections, work too.</small>
+        </aside>}
         <div className="role-cards">
           <section className="role-card" id="brands" tabIndex={-1}>
             <h3><Buildings size={26} aria-hidden />I’m with a brand</h3>
@@ -163,6 +180,8 @@ export function Landing() {
           </section>
         </div>
         {clerkEnabled && <ClerkGate />}
+        <p className="team-entry">HypeUp team? <button type="button" className="text-button" disabled={busy}
+          onClick={() => signIn(TEAM_ACCOUNT, "ADMIN")}>Open the platform view</button></p>
         {message && <p className="error" role="alert">{message}</p>}
       </section>
     </main>

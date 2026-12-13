@@ -7,7 +7,7 @@
 export type IsoDateTime = string;
 export type Eur = number;
 
-export type AccountRole = 'BRAND' | 'INFLUENCER';
+export type AccountRole = 'BRAND' | 'INFLUENCER' | 'ADMIN'; // ADMIN: HypeUp team, Platform page only
 // NEEDS_REVIEW: no rule failed but at least one could not be checked (provider error); a person decides.
 // AWAITING_METRICS: content rules passed; views are re-checked daily until they reach minViews or Submission.metricsDeadline.
 export type AuditStatus = 'PENDING' | 'AUDITING' | 'AWAITING_METRICS' | 'VERIFIED' | 'REJECTED' | 'NEEDS_REVIEW';
@@ -38,6 +38,9 @@ export type ClipReasonTag =
   | 'MEME_POTENTIAL';   // setup and reaction that could be shared as a meme
 export type AspectRatio = '9:16' | '1:1' | '16:9';
 export type ReframeMethod = 'CENTER_CROP' | 'SUBJECT_CROP' | 'LOGO_AWARE_CROP' | 'FIT_BLUR_PAD';
+export type ClipOrigin = 'AI' | 'MANUAL';
+export type ClipStatus = 'READY' | 'ANALYZING' | 'RENDERING' | 'FAILED';
+export type ClipVisibility = 'PRIVATE_BRAND' | 'SHARED_WITH_CREATORS';
 
 // One predefined tag list shared by influencer profiles and events (Pillar III).
 // PROVISIONAL contents: edit here and in schemas.py together.
@@ -88,24 +91,39 @@ export interface CampaignRules {
 }
 
 // The "event" a brand creates (Pillar III). Only BRAND accounts create them.
+/** Another rule of an event: its own checks, price, number of videos and money. Money never moves between rules. */
+export interface EventRule {
+  id: string;
+  name: string;
+  maxVideos: number;
+  payoutPerVideoEur: Eur; // gross price per video, before the platform fee
+  budgetEur: Eur; // maxVideos × payoutPerVideoEur at creation, plus top-ups of this rule
+  escrowRemainingEur: Eur; // 0..budgetEur, not yet paid out
+  committedEur: Eur; // held for this rule's PENDING/ACCEPTED offers not yet paid
+  rules: CampaignRules;
+}
+
 export interface Campaign {
   id: string;
   brandId: string; // User.id of the owning brand
   orgName: string;
   logoUrl: string;
+  coverUrl?: string; // banner chosen by the brand; absent = the web shows a default picture
   title: string;
   description: string;
   websiteUrl: string;
   targetAudience?: string;
   tags: Tag[];
   status: CampaignStatus;
-  budgetEur: Eur; // everything the brand paid in: maxVideos × payoutPerVideoEur at creation, plus top-ups; fee comes out of each payout
+  budgetEur: Eur; // everything the brand paid in, over all rules: maxVideos × payoutPerVideoEur at creation, plus top-ups; fee comes out of each payout
   escrowRemainingEur: Eur; // 0..budgetEur, not yet paid out
   committedEur: Eur; // 0..escrowRemainingEur, held for PENDING/ACCEPTED offers not yet paid; free budget = escrowRemainingEur − committedEur
   maxVideos: number;
   maxVideosPerInfluencer: number; // 1..maxVideos; enforced when a submission is VERIFIED
   payoutPerVideoEur: Eur; // gross price per video, before the platform fee
   rules: CampaignRules;
+  ruleName?: string; // maxVideos, payoutPerVideoEur and rules above are the first rule's; this is its name
+  extraRules?: EventRule[]; // the event's other rules; the first rule's money = the event's totals − theirs
   createdAt: IsoDateTime;
   endsAt: IsoDateTime; // after createdAt; no new submissions or offers after it, then CLOSED and unused budget refunded
 }
@@ -141,6 +159,7 @@ export interface BlindOffer {
   status: OfferStatus;
   createdAt: IsoDateTime;
   videoCount?: number; // videos the offer pays for; absent = 1
+  ruleId?: string; // EventRule the offer is for and paid from; absent = the event's first rule
   videosPaid?: number; // 0..videoCount; absent = 0. Complete when videosPaid === videoCount
 }
 
@@ -171,6 +190,7 @@ export interface Submission {
   campaignId: string;
   influencerId: string;
   offerId?: string; // accepted BlindOffer this video fulfils
+  ruleId?: string; // EventRule the video was made for; absent = the event's first rule
   platform: SocialPlatform;
   videoUrl: string;
   postUrl?: string; // public TikTok/Instagram post, used for metrics; absent = metrics rule SKIPPED
@@ -226,6 +246,44 @@ export interface Footage {
   uploadedAt: IsoDateTime;
 }
 
+export interface TranscriptWord {
+  word: string;
+  start: number; // clip-relative seconds
+  end: number;   // clip-relative seconds
+  confidence?: number;
+}
+
+export interface TrackedDetection {
+  trackId: number;
+  label: string;
+  isCompetitor: boolean;
+  confidence: number; // 0..1
+  box2d: [number, number, number, number]; // [ymin, xmin, ymax, xmax] normalized 0..1000 in source frame
+  screenAreaPct: number; // 0..100
+}
+
+export interface TrackedBoxSample {
+  tSec: number; // clip-relative seconds
+  detections: TrackedDetection[];
+}
+
+export interface CropKeyframe {
+  tSec: number; // clip-relative seconds
+  x: number;    // source crop left in pixels
+  y: number;    // source crop top in pixels
+  w: number;    // source crop width in pixels
+  h: number;    // source crop height in pixels
+}
+
+export interface ReframeGeometry {
+  srcWidth: number;
+  srcHeight: number;
+  dstWidth: number;
+  dstHeight: number;
+  method: ReframeMethod;
+  cropTrack: CropKeyframe[];
+}
+
 export interface EventClip {
   id: string;
   campaignId: string;
@@ -233,7 +291,7 @@ export interface EventClip {
   title: string;
   mode: ClipMode;
   reasonTag: ClipReasonTag;
-  startSec: number; // in the footage; endSec − startSec is 7..15
+  startSec: number; // in the footage; endSec − startSec is 0.5..60 (AI picks 7..15)
   endSec: number;
   // Hook (P I sheet item 5, "hooks at the beginning"): a short text burned over the first 1–3 s of the clip,
   // e.g. "Wait for the drop 🔥", so viewers stop scrolling. The AI suggests it, the user can edit it
@@ -246,6 +304,13 @@ export interface EventClip {
   aspectRatio: AspectRatio;
   reframe: ReframeMethod;
   clipUrl: string;
+  origin?: ClipOrigin;
+  status?: ClipStatus;
+  visibility?: ClipVisibility;
+  transcriptSnippet?: string;
+  transcriptWords?: TranscriptWord[];
+  trackedBoxes?: TrackedBoxSample[];
+  reframeGeometry?: ReframeGeometry;
 }
 
 // An existing post that already promotes the brand (Pillar II popular clips check), found for one campaign.
@@ -320,6 +385,75 @@ export interface TimelinePoint {
   rejected: number;
   waiting: number;
   amountEur: Eur; // brand: spent that day; influencer: earned that day (net)
+}
+
+export interface TagCount { tag: Tag; events: number; creators: number }
+export interface PlatformCount { platform: SocialPlatform; creators: number; videos: number }
+
+// What HypeUp stores, counted (the team's "quantify our data" view).
+export interface DataInventory {
+  accounts: number; creatorProfiles: number; events: number; offers: number; videos: number;
+  scorecards: number; // one per checked video
+  transcripts: number; // scorecards with a spoken transcript
+  recordings: number; clips: number; ledgerRows: number;
+  storageMb: number; // uploaded and generated media on disk
+}
+
+export interface CreatorRank { influencerId: string; handle: string; platform: SocialPlatform; videosSent: number; videosPaid: number; earnedEur: Eur; passRatePct?: number }
+export interface BrandRank { brandId: string; name: string; events: number; videosPaid: number; spentEur: Eur }
+export interface EventRank { campaignId: string; title: string; brandName: string; videosReceived: number; videosPaid: number; spentEur: Eur }
+
+// AI cost (USD, as billed) against platform fees (EUR) in the period; shown side by side, not converted.
+export interface UnitEconomics {
+  checks: number; aiCostUsd: number; aiCostPerCheckUsd?: number; aiCostPerPaidVideoUsd?: number;
+  feePerPaidVideoEur?: Eur; checksPerPaidVideo?: number;
+}
+// From events to paid videos, and the money that moved through HypeUp (GMV = payouts + fees).
+export interface MarketplaceFunnel {
+  events: number; eventsWithVideos: number; videosReceived: number; videosPassed: number; videosPaid: number;
+  gmvEur: Eur; takeRatePct?: number; medianHoursToFirstVideo?: number;
+}
+// How complete and trustworthy the data is, and how much creators agreed to share (percentages 0..100).
+export interface DataCoverage {
+  creators: number; verifiedCreators: number; verifiedPct?: number; videosChecked: number;
+  withMeasuredViewsPct?: number; withTranscriptPct?: number; clips: number; clipsWithTranscriptPct?: number; creatorsWithTagsPct?: number;
+}
+
+// Market numbers for one segment (niche tag, city or platform). Segments under benchmarkMinCreators creators are
+// hidden and carry no numbers, so no single creator's price or results can be read from them.
+export interface BenchmarkRow {
+  dimension: "TAG" | "CITY" | "PLATFORM";
+  segment: string;
+  hidden?: boolean;
+  creators?: number; videos?: number; passRatePct?: number;
+  medianCostPerPaidVideoEur?: Eur; // what brands paid per video, fee included
+  avgViews?: number; costPer1000ViewsEur?: Eur; topRejectionReason?: string;
+}
+
+// GET /platform/analytics?days= (HypeUp team only).
+export interface PlatformAnalytics {
+  brands: number; creators: number; events: number; openEvents: number;
+  videosReceived: number; videosPaid: number; videosRejected: number; videosWaiting: number;
+  passRatePct?: number; avgCheckSec?: number;
+  budgetEur: Eur; // all budgets and top-ups (all time)
+  heldEur: Eur;
+  paidToCreatorsEur: Eur; // in the period
+  feesEur: Eur; // platform revenue in the period
+  refundedEur: Eur; // all time
+  clips: number; recordings: number;
+  topRejectionReasons: RejectionReason[];
+  topTags: TagCount[]; // at most 6
+  platforms: PlatformCount[];
+  data: DataInventory;
+  timeline: TimelinePoint[]; // amountEur = platform fees that day
+  topCreators: CreatorRank[]; // by earnings, then paid videos; at most 5 (all in the period)
+  topBrands: BrandRank[]; // by spend; at most 5
+  topEvents: EventRank[]; // by paid videos, then received; at most 5
+  economics?: UnitEconomics;
+  funnel?: MarketplaceFunnel;
+  coverage?: DataCoverage;
+  benchmarks: BenchmarkRow[]; // every segment with videos in the period
+  benchmarkMinCreators: number; // privacy floor for showing a segment's numbers
 }
 
 // Filters (query): days = 7 | 30 | 90 (absent = all time) and campaignId. Budget, held and returned stay current amounts.

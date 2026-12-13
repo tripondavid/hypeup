@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CampaignRules } from "@contracts/types";
+import type { EventClip } from "@contracts/types";
+import { dragSpan, resizeSpan, stackRows } from "./timeline";
+import { groupBySearch } from "./clip-groups";
 import { ApiError } from "./errors";
-import { approval, complete, earnings } from "./payouts";
+import { eventRules, freeMoney, ruleOf } from "./event-rules";
+import { approval, complete, earnings, videosLeft } from "./payouts";
 import { captionWithRequirements } from "./rules";
 import { MockApi } from "./mock";
 
@@ -76,6 +80,59 @@ test("offers hold budget, refuse what doesn't fit, and set the price", async () 
   const after = await api.campaign(id);
   assert.deepEqual([after.escrowRemainingEur, after.committedEur], [120, 0]);
   assert.equal((await api.me()).influencer?.walletBalanceEur, 225);
+});
+
+test("each rule of an event checks its own videos and pays from its own budget", async () => {
+  const { api, as, asBrand, pass } = demo();
+  const review = { name: "Full review", maxVideos: 1, payoutPerVideoEur: 200, rules: { ...rules, requiredHashtags: ["#Review"] } };
+  const { id, extraRules } = await api.createCampaign(file, { ...event, maxVideos: 1, extraRules: [review] });
+  const ruleId = extraRules![0].id;
+  const money = async () => eventRules(await api.campaign(id)).map(rule => rule.escrowRemainingEur);
+  assert.deepEqual(await money(), [100, 200]);
+
+  // The second rule's hashtag is missing: rejected, though the first rule would accept it.
+  as("andrei");
+  const wrong = await api.submit(file, { campaignId: id, platform: "TIKTOK", caption: "#VOLT #ad", ruleId });
+  const right = await api.submit(file, { campaignId: id, platform: "TIKTOK", caption: "VOLT #Review #ad", ruleId });
+  const first = await api.submit(file, { campaignId: id, platform: "TIKTOK", caption: "#VOLT #ad" });
+  pass(6000);
+  assert.equal((await api.submission(wrong.id)).status, "REJECTED");
+  assert.equal((await api.submission(right.id)).payoutStatus, "PAID");
+  assert.equal((await api.submission(first.id)).payoutStatus, "PAID");
+  assert.deepEqual(await money(), [0, 0]);
+  assert.equal((await api.me()).influencer?.walletBalanceEur, 270);
+
+  // Money added to one rule can't be promised for the other.
+  asBrand();
+  await api.topUp(id, 200, undefined, ruleId);
+  assert.deepEqual(await money(), [0, 200]);
+  const offer = { campaignId: id, influencerId: "inf_maria_tiktok", offeredPayoutEur: 100, message: "" };
+  await assert.rejects(api.sendOffer(offer), { code: "BUDGET_EXHAUSTED" });
+  const sent = await api.sendOffer({ ...offer, ruleId });
+  assert.equal(freeMoney(ruleOf(await api.campaign(id), ruleId)), 100);
+  await api.withdrawOffer(sent.id);
+  assert.equal(freeMoney(ruleOf(await api.campaign(id), ruleId)), 200);
+
+  const later = await api.addRule(id, { ...review, name: "Short mention", maxVideos: 2, payoutPerVideoEur: 20 });
+  assert.deepEqual(eventRules(later).map(rule => rule.budgetEur), [100, 400, 40]);
+  assert.equal(later.budgetEur, 540);
+});
+
+test("a creator sees how many videos they can still be paid for", async () => {
+  const { api, as, pass } = demo();
+  const { id, extraRules } = await api.createCampaign(file, { ...event, extraRules: [{ name: "Full review", maxVideos: 2, payoutPerVideoEur: 50, rules }] });
+  const ruleId = extraRules![0].id;
+  as("andrei");
+  const left = async (rule?: string) => videosLeft(await api.campaign(id), rule, await api.mySubmissions(), await api.offers());
+  assert.equal((await left()).left, 1);
+  await api.submit(file, { campaignId: id, platform: "TIKTOK", caption: "nothing" });
+  assert.deepEqual([(await left()).left, (await left()).waiting.length], [0, 1]);
+  pass(6000); // rejected: the place is free again
+  assert.equal((await left()).left, 1);
+  const paid = await api.submit(file, { campaignId: id, platform: "TIKTOK", caption: "#VOLT #ad" });
+  pass(6000);
+  assert.equal((await api.submission(paid.id)).payoutStatus, "PAID");
+  assert.deepEqual([(await left()).left, (await left(ruleId)).left], [0, 1]);
 });
 
 test("a video waits for views, then for budget, and a top-up pays the oldest first", async () => {
@@ -180,4 +237,86 @@ test("analytics add up for the brand and the influencer, offline too", async () 
   const week = await api.brandAnalytics({ days: 7, campaignId: id });
   assert.equal(week.timeline.length, 7);
   assert.deepEqual([week.timeline.at(-1)?.paid, week.timeline.at(-1)?.amountEur], [1, 100]);
+});
+
+test("Clip Studio manual clips, visibility filtering, smart edits, and AI preservation", async () => {
+  const { api, as, asBrand, pass } = demo();
+  const footage = await api.uploadFootage("cmp_sunwave_volt", file);
+  // 1. Create a manual clip -> starts ANALYZING & PRIVATE_BRAND
+  const manual = await api.createManualClip(footage.id, { startSec: 2, endSec: 12, title: "Manual drop" });
+  assert.equal(manual.origin, "MANUAL");
+  assert.equal(manual.visibility, "PRIVATE_BRAND");
+  assert.equal(manual.status, "ANALYZING");
+
+  // Influencer cannot see PRIVATE_BRAND or ANALYZING clips
+  as("andrei");
+  assert.equal((await api.clips("cmp_sunwave_volt")).length, 0);
+
+  // Brand settles analysis after 1s -> READY with trackedBoxes & transcriptWords
+  pass(1000);
+  asBrand();
+  const afterAnalyze = (await api.clips("cmp_sunwave_volt")).find(c => c.id === manual.id)!;
+  assert.equal(afterAnalyze.status, "READY");
+  assert.ok((afterAnalyze.trackedBoxes?.length ?? 0) > 0);
+  assert.ok((afterAnalyze.transcriptWords?.length ?? 0) > 0);
+
+  // Re-running AI clips preserves MANUAL clips in the same mode
+  const ai = await api.makeClips(footage.id, "HIGHLIGHTS", { aspectRatio: "9:16", maxClips: 2 });
+  assert.equal(ai.length, 2);
+  const allBrandClips = await api.clips("cmp_sunwave_volt");
+  assert.ok(allBrandClips.some(c => c.id === manual.id));
+  assert.equal(allBrandClips.length, 3);
+
+  // Hook edit & aspect change update clip
+  const hooked = await api.editClip(manual.id, { hookText: "Catch the vibe", aspectRatio: "1:1" });
+  assert.equal(hooked.hookText, "Catch the vibe");
+  assert.equal(hooked.aspectRatio, "1:1");
+
+  // Trim edit puts clip back in ANALYZING until settled
+  const trimmed = await api.editClip(manual.id, { startSec: 4, endSec: 16 });
+  assert.equal(trimmed.status, "ANALYZING");
+  pass(1000);
+
+  // Share with creators makes clip visible to influencers
+  await api.setClipVisibility(manual.id, "SHARED_WITH_CREATORS");
+  as("andrei");
+  const infClips = await api.clips("cmp_sunwave_volt");
+  assert.ok(infClips.some(c => c.id === manual.id));
+});
+
+test("clips of the same moment are grouped by what found each", () => {
+  const clip = (id: string, extra: Partial<EventClip>): EventClip => ({ id, campaignId: "c", footageId: "f", title: "The drop", mode: "HIGHLIGHTS",
+    reasonTag: "CROWD_PEAK", startSec: 0, endSec: 10, aspectRatio: "9:16", reframe: "CENTER_CROP", clipUrl: "", ...extra });
+  const groups = groupBySearch([
+    clip("manual", { origin: "MANUAL", mode: "SPONSOR" }),
+    clip("crowd", {}),
+    clip("logo", { mode: "SPONSOR" }),
+    clip("said", { phrase: "Hype Up" }),
+    clip("said again", { phrase: "hype up " }),
+    clip("crowd 2", {}),
+  ]);
+  assert.deepEqual(groups.map(group => [group.label, group.clips.map(item => item.id)]), [
+    ["Said “Hype Up”", ["said", "said again"]],
+    ["Sponsor", ["logo"]],
+    ["Highlights", ["crowd", "crowd 2"]],
+    ["Manual", ["manual"]],
+  ]);
+});
+
+test("dragging on the timeline resizes clips and selects new ones within the limits", () => {
+  const clip = { startSec: 20, endSec: 30 };
+  assert.deepEqual(resizeSpan(clip, "end", 42, 100), { startSec: 20, endSec: 42 });
+  assert.deepEqual(resizeSpan(clip, "start", 25, 100), { startSec: 25, endSec: 30 });
+  // Between half a second and 60 seconds, and inside the recording.
+  assert.deepEqual(resizeSpan(clip, "end", 5, 100), { startSec: 20, endSec: 20.5 });
+  assert.deepEqual(resizeSpan(clip, "start", 29.8, 100), { startSec: 29.5, endSec: 30 });
+  assert.deepEqual(resizeSpan(clip, "end", 99, 100), { startSec: 20, endSec: 80 });
+  assert.deepEqual(resizeSpan(clip, "end", 99, 35), { startSec: 20, endSec: 35 });
+  assert.deepEqual(dragSpan(10, 22, 100), { startSec: 10, endSec: 22 });
+  assert.deepEqual(dragSpan(22, 10, 100), { startSec: 10, endSec: 22 });
+  assert.deepEqual(dragSpan(99.8, 100, 100), { startSec: 99.5, endSec: 100 });
+  assert.deepEqual(dragSpan(0.2, 0, 100), { startSec: 0, endSec: 0.5 });
+  assert.deepEqual(dragSpan(10, 95, 100), { startSec: 10, endSec: 70 });
+  // Overlapping clips get rows of their own; a row is used again once it is free.
+  assert.deepEqual(stackRows([{ startSec: 8, endSec: 18 }, { startSec: 0, endSec: 10 }, { startSec: 10, endSec: 20 }]), [1, 0, 0]);
 });

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
-from contracts.schemas import AuditScorecard, CampaignRules, Submission, decide_status, emv_eur
+from contracts.schemas import AuditScorecard, Submission, decide_status, emv_eur
 
 from . import clock, db
 from .config import Settings
@@ -46,12 +46,14 @@ def fee_cents(gross_cents: int, fee_pct: Decimal) -> int:
 def _pay(c: sqlite3.Connection, settings: Settings, sub: sqlite3.Row, camp: sqlite3.Row) -> Payment:
     """Moves the money for one VERIFIED submission, or says why it can't. Runs inside the caller's transaction."""
     from_offer = bool(sub["offer_id"])
+    rule_id = sub["rule_id"]
+    terms = c.execute("SELECT * FROM campaign_rules WHERE id = ?", (rule_id,)).fetchone() if rule_id else camp
     if sub["price_cents"] is not None:  # fixed when the video was sent; later price changes are for future videos
         price = sub["price_cents"]
     elif from_offer:
         price = c.execute("SELECT offered_cents FROM offers WHERE id = ?", (sub["offer_id"],)).fetchone()["offered_cents"]
     else:
-        price = camp["payout_per_video_cents"]
+        price = terms["payout_per_video_cents"]
     if from_offer:
         # Videos for one offer may be checked in parallel: the first ones to pass are paid until the offer has all its
         # videos. Every payout runs under SQLite's write lock (BEGIN IMMEDIATE), so this read-then-update can't race.
@@ -59,29 +61,19 @@ def _pay(c: sqlite3.Connection, settings: Settings, sub: sqlite3.Row, camp: sqli
         if offer["status"] != "ACCEPTED" or offer["videos_paid"] >= offer["video_count"]:
             return Payment("LIMIT_REACHED")  # the offer is complete (or no longer valid); its money is already used
     else:
-        # The per-influencer limit is for open-call videos; an offer sets its own number of videos.
+        # The per-influencer limit is for each rule's open-call videos; an offer sets its own number of videos.
         paid_by_influencer = c.execute(
             "SELECT COUNT(*) FROM ledger_entries l JOIN submissions s ON s.id = l.submission_id "
-            "WHERE l.type = 'RELEASE' AND l.campaign_id = ? AND l.influencer_id = ? AND s.offer_id IS NULL",
-            (camp["id"], sub["influencer_id"])).fetchone()[0]
+            "WHERE l.type = 'RELEASE' AND l.campaign_id = ? AND l.influencer_id = ? AND s.offer_id IS NULL AND s.rule_id IS ?",
+            (camp["id"], sub["influencer_id"], rule_id)).fetchone()[0]
         if paid_by_influencer >= camp["max_videos_per_influencer"]:
             return Payment("LIMIT_REACHED")
 
-    paid_total = c.execute("SELECT COUNT(*) FROM ledger_entries WHERE type = 'RELEASE' AND campaign_id = ?",
-                           (camp["id"],)).fetchone()[0]
-    if paid_total >= camp["max_videos"] and not from_offer:  # an offer's money and slot were reserved when it was sent
+    if not from_offer and Store.rule_paid(c, camp["id"], rule_id) >= terms["max_videos"]:  # an offer's money and slot were reserved when it was sent
         return Payment("AWAITING_BUDGET")
 
-    if from_offer:  # money was set aside when the offer was sent
-        moved = c.execute("UPDATE campaigns SET escrow_remaining_cents = escrow_remaining_cents - ?, "
-                          "committed_cents = committed_cents - ? "
-                          "WHERE id = ? AND status = 'OPEN' AND committed_cents >= ? AND escrow_remaining_cents >= ?",
-                          (price, price, camp["id"], price, price)).rowcount
-    else:  # open call: only money not promised to an offer
-        moved = c.execute("UPDATE campaigns SET escrow_remaining_cents = escrow_remaining_cents - ? "
-                          "WHERE id = ? AND status = 'OPEN' AND escrow_remaining_cents - committed_cents >= ?",
-                          (price, camp["id"], price)).rowcount
-    if not moved:
+    # An offer's money was set aside when it was sent; an open call gets only money not promised to an offer.
+    if not Store.move_rule_money(c, camp["id"], rule_id, escrow=-price, committed=-price if from_offer else 0):
         return Payment("AWAITING_BUDGET")
     if from_offer:
         c.execute("UPDATE offers SET videos_paid = videos_paid + 1 WHERE id = ?", (sub["offer_id"],))
@@ -132,13 +124,16 @@ def settle(store: Store, settings: Settings, card: AuditScorecard) -> Submission
 
 
 def pay_waiting(store: Store, settings: Settings, campaign_id: str) -> int:
-    """After a top-up: pays AWAITING_BUDGET submissions, oldest first, until the money runs out. Returns how many."""
+    """After a top-up: pays AWAITING_BUDGET submissions, oldest first, until each rule's money runs out. Returns how many."""
     paid = 0
+    short: set[str | None] = set()  # rules without enough money: their later videos stay waiting too
     with store.conn() as c:
-        waiting = [r["id"] for r in c.execute(
-            "SELECT id FROM submissions WHERE campaign_id = ? AND status = 'VERIFIED' AND payout_status = 'AWAITING_BUDGET' "
+        waiting = [(r["id"], r["rule_id"]) for r in c.execute(
+            "SELECT id, rule_id FROM submissions WHERE campaign_id = ? AND status = 'VERIFIED' AND payout_status = 'AWAITING_BUDGET' "
             "ORDER BY submitted_at, rowid", (campaign_id,))]
-    for submission_id in waiting:
+    for submission_id, rule_id in waiting:
+        if rule_id in short:
+            continue
         try:
             with store.conn() as c, db.transaction(c):
                 sub = c.execute("SELECT * FROM submissions WHERE id = ? AND payout_status = 'AWAITING_BUDGET'",
@@ -148,7 +143,8 @@ def pay_waiting(store: Store, settings: Settings, campaign_id: str) -> int:
                 camp = c.execute("SELECT * FROM campaigns WHERE id = ?", (campaign_id,)).fetchone()
                 payment = _pay(c, settings, sub, camp)
                 if payment.status == "AWAITING_BUDGET":
-                    break  # still not enough money; the rest stay waiting too
+                    short.add(rule_id)
+                    continue
                 c.execute("UPDATE submissions SET payout_status = ? WHERE id = ?", (payment.status, submission_id))
                 doc = c.execute("SELECT doc FROM scorecards WHERE submission_id = ?", (submission_id,)).fetchone()
                 card = _with_payment(AuditScorecard.model_validate_json(doc["doc"]), payment)
@@ -179,7 +175,7 @@ def recheck(store: Store, settings: Settings, submission_id: str, final: bool = 
             card = AuditScorecard.model_validate_json(
                 c.execute("SELECT doc FROM scorecards WHERE submission_id = ?", (submission_id,)).fetchone()["doc"])
             final = final or clock.now() >= clock.parse(row["metrics_deadline"])
-            rules = CampaignRules.model_validate_json(camp["rules"])
+            rules = store.rule_checks(c, camp, row["rule_id"])
             rule, metrics = metrics_rule(rules, metrics, row["post_url"], final=final)
             checks = [rule if check.ruleKey == "metrics_views" else check for check in card.ruleChecks]
             status = decide_status([check.result for check in checks])

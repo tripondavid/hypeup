@@ -80,3 +80,28 @@ def path_to_url(uploads_dir: Path, value: str) -> str:
     path = Path(value).resolve()
     root = uploads_dir.resolve()
     return f"/media/{path.relative_to(root).as_posix()}" if path.is_relative_to(root) else value
+
+
+def video_format(path: Path) -> dict:
+    """Frame rate, width and height of the first video stream via ffprobe; defaults (30 fps, 1920x1080) if unknown.
+    Edit lists need a frame rate for timecodes; editors re-read the real values from the file on import anyway."""
+    info = {"fps": 30.0, "width": 1920, "height": 1080}
+    if not shutil.which("ffprobe"):
+        return info
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                              "stream=avg_frame_rate,r_frame_rate,width,height", "-of", "json", str(path)],
+                             capture_output=True, text=True, timeout=30)
+        stream = (json.loads(out.stdout or "{}").get("streams") or [{}])[0]
+        for key in ("avg_frame_rate", "r_frame_rate"):
+            num, _, den = str(stream.get(key, "0/0")).partition("/")
+            if float(num or 0) > 0 and float(den or 1) > 0:
+                fps = float(num) / float(den or 1)
+                if 10 <= fps <= 120:
+                    info["fps"] = round(fps, 3)
+                    break
+        info["width"] = int(stream.get("width") or info["width"])
+        info["height"] = int(stream.get("height") or info["height"])
+    except (subprocess.SubprocessError, ValueError, TypeError):
+        pass
+    return info

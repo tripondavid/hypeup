@@ -8,13 +8,14 @@ import os
 import re
 import subprocess
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from statistics import median
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import config
-from contracts.schemas import AspectRatio, ClipMode, ClipReasonTag, EventClip
+from contracts.schemas import MAX_CLIP_SEC, MIN_CLIP_SEC, AspectRatio, ClipMode, ClipReasonTag, EventClip, TranscriptWord
 from pipelines import reframe, render, sound
 
 logger = logging.getLogger(__name__)
@@ -116,6 +117,43 @@ def _fit(start: float, end: float, duration: float) -> Tuple[float, float]:
     return round(start, 2), round(min(end, start + 15.0, duration), 2)
 
 
+def _to_clip_relative_words(
+    words: Sequence[Any],
+    start_sec: float,
+    end_sec: float,
+) -> Tuple[Optional[str], List[TranscriptWord]]:
+    """Slice transcript words inside [start_sec, end_sec] and rebase timestamps to 0..duration."""
+    dur = max(0.0, float(end_sec) - float(start_sec))
+    rel_words: List[TranscriptWord] = []
+    text_parts: List[str] = []
+    for w in words or ():
+        if isinstance(w, dict):
+            w_text = str(w.get("punctuated_word") or w.get("word") or "").strip()
+            w_start = float(w.get("start") or 0.0)
+            w_end = float(w.get("end") or w_start)
+            w_conf = float(w.get("confidence") or 1.0)
+        else:
+            w_text = str(getattr(w, "word", "") or "").strip()
+            w_start = float(getattr(w, "start", 0.0) or 0.0)
+            w_end = float(getattr(w, "end", w_start) or w_start)
+            w_conf = float(getattr(w, "confidence", 1.0) or 1.0)
+        if not w_text or w_end <= start_sec or w_start >= end_sec:
+            continue
+        rel_s = round(max(0.0, w_start - start_sec), 3)
+        rel_e = round(max(rel_s, min(dur, w_end - start_sec)), 3)
+        rel_words.append(
+            TranscriptWord(
+                word=w_text,
+                start=rel_s,
+                end=rel_e,
+                confidence=max(0.0, min(1.0, round(w_conf, 3))),
+            )
+        )
+        text_parts.append(w_text)
+    snippet = " ".join(text_parts).strip() or None
+    return snippet, rel_words
+
+
 def snap_to_sentences(start: float, end: float, words: List[Any], length: float, reach: float = 2.0) -> Tuple[float, float]:
     """Moves both cuts to the nearest pause or sentence end within `reach`, or else to the nearest gap between words.
 
@@ -195,6 +233,7 @@ async def _watch(
                 or tag in ("ARTIST_SPEECH", "MEME_POTENTIAL", "SPONSOR_VISIBLE")
             )
         )
+        snap_words: List[Any] = []
         if should_snap:
             # Transcribe just around this clip so sentence boundaries don't cut mid-phrase.
             before, after = max(0.0, start - 3), min(meta.duration_sec, end + 3)
@@ -203,6 +242,15 @@ async def _watch(
                 await asyncio.to_thread(_cut_sound_sync, footage_path, before, after, part)
                 res = await deepgram_adapter.transcribe_video(video_path=part, language="multi")
                 dg_cost += float(getattr(res, "cost_usd", 0.0) or 0.0)
+                snap_words = [
+                    {
+                        "word": w.word,
+                        "start": before + float(w.start),
+                        "end": before + float(w.end),
+                        "confidence": w.confidence,
+                    }
+                    for w in res.words
+                ]
                 start, end = snap_to_sentences(start - before, end - before, res.words, after - before)
                 start, end = start + before, end + before
             except Exception as exc:
@@ -210,6 +258,7 @@ async def _watch(
             finally:
                 part.unlink(missing_ok=True)
         start, end = _fit(start, end, meta.duration_sec)
+        snippet, rel_words = _to_clip_relative_words(snap_words, start, end)
         window = CandidateWindow(
             window_id=f"m{idx + 1}",
             start_sec=start,
@@ -220,6 +269,8 @@ async def _watch(
             reason_tag=moment["reasonTag"],
             title=moment["title"].strip() or _signal_title("grid", start),
             reason=moment["reason"].strip() or None,
+            transcript_snippet=snippet or "",
+            transcript_words=rel_words,
         )
         if not any(_overlaps(window, other) for other in windows):
             windows.append(window)
@@ -323,6 +374,7 @@ class CandidateWindow:
     trigger_source: str = ""  # e.g. SPEECH_UTTERANCE, LOUDNESS_DROP, YAMNET_CROWD_PEAK, SCENE_CUT, QUIET_MOMENT
     loudness_delta: float = 0.0
     transcript_snippet: str = ""
+    transcript_words: List[TranscriptWord] = field(default_factory=list)
     selected_rank: Optional[int] = None
     keep: bool = True
     has_logo: bool = False
@@ -1368,9 +1420,12 @@ async def generate_clips(req) -> List[EventClip]:
                 cand.reason_tag = "FIREWORKS"
             cand.reason = _signal_reason(cand)
             if words and not cand.transcript_snippet:
-                cand.transcript_snippet = " ".join(
-                    str(w.word).strip() for w in words if float(w.end) > cand.start_sec and float(w.start) < cand.end_sec
-                ).strip()
+                snippet, rel_words = _to_clip_relative_words(words, cand.start_sec, cand.end_sec)
+                cand.transcript_snippet = snippet or ""
+                cand.transcript_words = rel_words
+            elif words and not cand.transcript_words:
+                _, rel_words = _to_clip_relative_words(words, cand.start_sec, cand.end_sec)
+                cand.transcript_words = rel_words
 
         if highlights and heard and settings.mock_ai:
             # In fast mock mode without AI words/blocks, drop plain talking / empty grid clips.
@@ -1419,6 +1474,14 @@ async def generate_clips(req) -> List[EventClip]:
             # Known demo banner region for deterministic offline mock validation
             candidates[0].has_logo = True
             candidates[0].logo_box = (541, 14, 715, 237)
+            dur0 = max(1.0, candidates[0].end_sec - candidates[0].start_sec)
+            candidates[0].raw_brand_keyframes = [
+                (0.5, [{"label": brand_name, "confidence": 0.95, "box2d": (541, 14, 715, 237), "isCompetitor": False}]),
+                (
+                    round(max(1.0, dur0 - 0.5), 2),
+                    [{"label": brand_name, "confidence": 0.94, "box2d": (541, 20, 715, 243), "isCompetitor": False}],
+                ),
+            ]
     elif not settings.gemini_api_key:
         logger.warning("MOCK_AI=false but GEMINI_API_KEY is not configured; using signal-based windows without AI tags")
     else:
@@ -1462,9 +1525,9 @@ async def generate_clips(req) -> List[EventClip]:
             words, extra_dg_cost = await _spoken_words_with_cost(footage_path, meta.has_audio)
             deepgram_cost_usd += extra_dg_cost
             for cand in candidates:
-                cand.transcript_snippet = " ".join(
-                    str(w.word).strip() for w in words if float(w.end) > cand.start_sec and float(w.start) < cand.end_sec
-                ).strip()
+                snippet, rel_words = _to_clip_relative_words(words, cand.start_sec, cand.end_sec)
+                cand.transcript_snippet = snippet or ""
+                cand.transcript_words = rel_words
 
         try:
             payload = [
@@ -1535,79 +1598,25 @@ async def generate_clips(req) -> List[EventClip]:
 
     # Dynamic pan-and-scan brand & subject tracking across chosen clips (0.5 Hz default via FRAMING_SCAN_HZ)
     if chosen and not settings.mock_ai and settings.gemini_api_key and not skip_framing_scan:
-        from adapters import gemini_adapter
-
-        sem_frame = asyncio.Semaphore(6)
         scan_hz = settings.framing_scan_hz
-        step_sec = 1.0 / max(0.1, scan_hz)
 
         async def _detect_framing(cand_idx: int, cand: CandidateWindow) -> None:
-            dur = max(0.5, cand.end_sec - cand.start_sec)
-            max_frames = max(2, min(10, int(round(dur * scan_hz)) + 1))
-            rel_times: List[float] = []
-            t_cur = min(0.5, dur / 2.0)
-            while t_cur < dur - 0.25 and len(rel_times) < max_frames:
-                rel_times.append(round(t_cur, 2))
-                t_cur += step_sec
-            if not rel_times:
-                rel_times = [round(dur / 2.0, 2)]
-
-            sample_items: List[Tuple[float, Path]] = []
-            for f_idx, t_rel in enumerate(rel_times):
-                fp = work_dir / f"reframe_{cand_idx}_{f_idx}.jpg"
-                ok = await asyncio.to_thread(_extract_frame_sync, footage_path, cand.start_sec + t_rel, fp)
-                if ok:
-                    sample_items.append((t_rel, fp))
-            if not sample_items:
-                return
-
-            async def _scan_one(t_rel: float, fp: Path) -> Tuple[float, Dict[str, Any]]:
-                async with sem_frame:
-                    try:
-                        res = await gemini_adapter.detect_clip_framing_targets(
-                            frame_path=fp,
-                            target_brand=brand_name if req.mode == "SPONSOR" else None,
-                        )
-                        return t_rel, res
-                    except Exception as exc:
-                        logger.warning("Framing scan failed on %s: %s", fp.name, exc)
-                        return t_rel, {"brands": [], "subjectBox": None}
-
-            scanned = await asyncio.gather(*[_scan_one(t_rel, fp) for t_rel, fp in sample_items])
-            scanned.sort(key=lambda item: item[0])
-
-            kfs: List[reframe.KeyframeTarget] = []
-            raw_brands: List[Tuple[float, List[Any]]] = []
-            all_brand_boxes: List[Tuple[int, int, int, int]] = []
-            all_subj_boxes: List[Tuple[int, int, int, int]] = []
-
-            for t_rel, res in scanned:
-                brands = res.get("brands") or []
-                subj = res.get("subjectBox")
-                b_boxes = tuple(b.box2d for b in brands)
-                if b_boxes:
-                    all_brand_boxes.extend(b_boxes)
-                    raw_brands.append((t_rel, list(brands)))
-                if subj:
-                    all_subj_boxes.append(subj)
-                kfs.append(reframe.KeyframeTarget(t_sec=t_rel, brand_boxes=b_boxes, subject_box=subj))
-
+            kfs, raw_brands, logo_box, subj_box = await _scan_window_framing(
+                footage_path=footage_path,
+                start_sec=cand.start_sec,
+                end_sec=cand.end_sec,
+                work_dir=work_dir,
+                prefix=f"reframe_{cand_idx}",
+                target_brand=brand_name if req.mode == "SPONSOR" else None,
+                scan_hz=scan_hz,
+                max_frames_cap=10,
+            )
             cand.framing_keyframes = kfs
             cand.raw_brand_keyframes = raw_brands
-            if all_brand_boxes and cand.logo_box is None:
-                cand.logo_box = (
-                    min(b[0] for b in all_brand_boxes),
-                    min(b[1] for b in all_brand_boxes),
-                    max(b[2] for b in all_brand_boxes),
-                    max(b[3] for b in all_brand_boxes),
-                )
-            elif all_subj_boxes and cand.subject_box is None:
-                cand.subject_box = (
-                    int(round(median(b[0] for b in all_subj_boxes))),
-                    int(round(median(b[1] for b in all_subj_boxes))),
-                    int(round(median(b[2] for b in all_subj_boxes))),
-                    int(round(median(b[3] for b in all_subj_boxes))),
-                )
+            if logo_box and cand.logo_box is None:
+                cand.logo_box = logo_box
+            elif subj_box and cand.subject_box is None:
+                cand.subject_box = subj_box
 
         await asyncio.gather(*[_detect_framing(i, c) for i, c in enumerate(chosen)])
 
@@ -1635,35 +1644,43 @@ async def generate_clips(req) -> List[EventClip]:
             logo_box=cand.logo_box,
             subject_box=cand.subject_box,
         )
-        await reframe.render_reframed_clip(
-            footage_path=footage_path,
-            start_sec=cand.start_sec,
-            end_sec=cand.end_sec,
-            out_clean_path=clean_path,
-            plan=plan,
-            has_audio=meta.has_audio,
-        )
-
-        if req.mode == "SPONSOR":
-            plan = await reframe.recheck_exported_sponsor_logo(
+        async with render.clip_files_lock(clip_id):
+            await reframe.render_reframed_clip(
                 footage_path=footage_path,
                 start_sec=cand.start_sec,
                 end_sec=cand.end_sec,
                 out_clean_path=clean_path,
                 plan=plan,
-                brand_name=brand_name,
-                sponsor_logo_path=sponsor_logo_path,
                 has_audio=meta.has_audio,
             )
 
-        render.write_clean_meta(clean_path, cand.start_sec, cand.end_sec, aspect, plan.method)
-        effective_hook = cand.hook_text if settings.clips_auto_hook else None
+            if req.mode == "SPONSOR":
+                plan = await reframe.recheck_exported_sponsor_logo(
+                    footage_path=footage_path,
+                    start_sec=cand.start_sec,
+                    end_sec=cand.end_sec,
+                    out_clean_path=clean_path,
+                    plan=plan,
+                    brand_name=brand_name,
+                    sponsor_logo_path=sponsor_logo_path,
+                    has_audio=meta.has_audio,
+                )
 
-        await render.burn_hook_overlay(
-            clean_clip_path=clean_path,
-            out_path=final_path,
-            hook_text=effective_hook,  # empty by default unless CLIPS_AUTO_HOOK=true; brand adds text via /render-clip
-        )
+            render.write_clean_meta(
+                clean_path,
+                cand.start_sec,
+                cand.end_sec,
+                aspect,
+                plan.method,
+                reframe_geometry=plan.geometry,
+            )
+            effective_hook = cand.hook_text if settings.clips_auto_hook else None
+
+            await render.burn_hook_overlay(
+                clean_clip_path=clean_path,
+                out_path=final_path,
+                hook_text=effective_hook,  # empty by default unless CLIPS_AUTO_HOOK=true; brand adds text via /render-clip
+            )
 
         if burn_boxes_live and not settings.mock_ai and settings.gemini_api_key:
             from adapters import gemini_adapter
@@ -1698,6 +1715,7 @@ async def generate_clips(req) -> List[EventClip]:
                 await render.render_tracked_boxes_overlay(final_path, boxed_tmp, out_kfs, fps=20.0)
                 boxed_tmp.replace(final_path)
 
+        tracked_boxes = render.build_tracked_box_samples(cand.raw_brand_keyframes)
         out_clips.append(
             EventClip(
                 id=clip_id,
@@ -1713,6 +1731,10 @@ async def generate_clips(req) -> List[EventClip]:
                 aspectRatio=aspect,
                 reframe=plan.method,
                 clipUrl=config.to_media_url(final_path),
+                transcriptSnippet=cand.transcript_snippet or None,
+                transcriptWords=cand.transcript_words,
+                trackedBoxes=tracked_boxes,
+                reframeGeometry=plan.geometry,
             )
         )
 
@@ -1778,3 +1800,408 @@ async def generate_clips(req) -> List[EventClip]:
     )
 
     return out_clips
+
+
+async def _scan_window_framing(
+    footage_path: Path,
+    start_sec: float,
+    end_sec: float,
+    work_dir: Path,
+    prefix: str,
+    target_brand: Optional[str],
+    scan_hz: float,
+    max_frames_cap: int = 10,
+) -> Tuple[
+    List[reframe.KeyframeTarget],
+    List[Tuple[float, List[Any]]],
+    Optional[Tuple[int, int, int, int]],
+    Optional[Tuple[int, int, int, int]],
+]:
+    """Sample [start_sec, end_sec] and run Gemini framing/brand detection on extracted JPEGs."""
+    from adapters import gemini_adapter
+
+    dur = max(0.5, float(end_sec) - float(start_sec))
+    max_frames = max(2, min(max_frames_cap, int(round(dur * scan_hz)) + 1))
+    step_sec = 1.0 / max(0.1, scan_hz)
+    rel_times: List[float] = []
+    t_cur = min(0.5, dur / 2.0)
+    while t_cur < dur - 0.25 and len(rel_times) < max_frames:
+        rel_times.append(round(t_cur, 2))
+        t_cur += step_sec
+    if not rel_times:
+        rel_times = [round(dur / 2.0, 2)]
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    sample_items: List[Tuple[float, Path]] = []
+    for f_idx, t_rel in enumerate(rel_times):
+        fp = work_dir / f"{prefix}_{f_idx}.jpg"
+        ok = await asyncio.to_thread(_extract_frame_sync, footage_path, start_sec + t_rel, fp)
+        if ok:
+            sample_items.append((t_rel, fp))
+    if not sample_items:
+        return [], [], None, None
+
+    sem = asyncio.Semaphore(6)
+
+    async def _scan_one(t_rel: float, fp: Path) -> Tuple[float, Dict[str, Any]]:
+        async with sem:
+            try:
+                res = await gemini_adapter.detect_clip_framing_targets(
+                    frame_path=fp,
+                    target_brand=target_brand,
+                )
+                return t_rel, res
+            except Exception as exc:
+                logger.warning("Framing scan failed on %s: %s", fp.name, exc)
+                return t_rel, {"brands": [], "subjectBox": None}
+
+    scanned = await asyncio.gather(*[_scan_one(t_rel, fp) for t_rel, fp in sample_items])
+    scanned.sort(key=lambda item: item[0])
+
+    kfs: List[reframe.KeyframeTarget] = []
+    raw_brands: List[Tuple[float, List[Any]]] = []
+    all_brand_boxes: List[Tuple[int, int, int, int]] = []
+    all_subj_boxes: List[Tuple[int, int, int, int]] = []
+
+    for t_rel, res in scanned:
+        brands = res.get("brands") or []
+        subj = res.get("subjectBox")
+        b_boxes = tuple(b.box2d for b in brands)
+        if b_boxes:
+            all_brand_boxes.extend(b_boxes)
+            raw_brands.append((t_rel, list(brands)))
+        if subj:
+            all_subj_boxes.append(subj)
+        kfs.append(reframe.KeyframeTarget(t_sec=t_rel, brand_boxes=b_boxes, subject_box=subj))
+
+    logo_box: Optional[Tuple[int, int, int, int]] = None
+    subj_box: Optional[Tuple[int, int, int, int]] = None
+    if all_brand_boxes:
+        logo_box = (
+            min(b[0] for b in all_brand_boxes),
+            min(b[1] for b in all_brand_boxes),
+            max(b[2] for b in all_brand_boxes),
+            max(b[3] for b in all_brand_boxes),
+        )
+    elif all_subj_boxes:
+        subj_box = (
+            int(round(median(b[0] for b in all_subj_boxes))),
+            int(round(median(b[1] for b in all_subj_boxes))),
+            int(round(median(b[2] for b in all_subj_boxes))),
+            int(round(median(b[3] for b in all_subj_boxes))),
+        )
+    return kfs, raw_brands, logo_box, subj_box
+
+
+def _clamp_manual_span(start_sec: float, end_sec: float, duration_sec: float) -> Tuple[float, float]:
+    """Clamp clip window to footage bounds and the contract clip length."""
+    max_dur = max(0.5, float(duration_sec))
+    start = max(0.0, min(float(start_sec), max(0.0, max_dur - MIN_CLIP_SEC)))
+    end = max(start + min(MIN_CLIP_SEC, max_dur), min(float(end_sec), max_dur, start + MAX_CLIP_SEC))
+    return round(start, 2), round(end, 2)
+
+
+async def analyze_clip(req) -> EventClip:
+    """Handle POST /analyze-clip: targeted transcript, brand/subject bbox scan, reason/tag, and dynamic reframe."""
+    t_start = time.perf_counter()
+    settings = config.get_settings()
+    clip: EventClip = req.clip
+    footage_path = config.resolve_media_path(req.footagePath)
+    meta = await asyncio.to_thread(probe_footage_sync, footage_path)
+
+    start_sec, end_sec = _clamp_manual_span(clip.startSec, clip.endSec, meta.duration_sec)
+    dur = max(0.5, end_sec - start_sec)
+    aspect: AspectRatio = clip.aspectRatio
+    clips_dir = settings.uploads_dir / "clips"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    work_dir = clips_dir / "_work" / f"analyze_{clip.id}_{uuid.uuid4().hex[:6]}"
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    brand_hint = (req.targetBrandName or "").strip() or None
+    sponsor_logo_path = _resolve_sponsor_logo(req.sponsorLogoPath, brand_hint)
+    competitors = [c.strip() for c in (req.bannedCompetitors or []) if c and c.strip()]
+
+    transcript_snippet: Optional[str] = None
+    transcript_words: List[TranscriptWord] = []
+    kfs: List[reframe.KeyframeTarget] = []
+    raw_brands: List[Tuple[float, List[Any]]] = []
+    logo_box: Optional[Tuple[int, int, int, int]] = None
+    subj_box: Optional[Tuple[int, int, int, int]] = None
+    reason_tag: ClipReasonTag = clip.reasonTag
+    title: str = (clip.title or "").strip() or f"Clip at {int(start_sec) // 60}:{int(start_sec) % 60:02d}"
+    reason: Optional[str] = clip.reason
+
+    if settings.mock_ai:
+        brand_label = brand_hint or "VOLT"
+        transcript_snippet = f"Live showcase featuring {brand_label}."
+        w_mid = round(min(dur * 0.45, dur), 3)
+        transcript_words = [
+            TranscriptWord(word="Live", start=0.4, end=min(0.9, dur), confidence=0.96),
+            TranscriptWord(word=brand_label, start=w_mid, end=min(round(w_mid + 0.6, 3), dur), confidence=0.98),
+        ]
+        sample_ts = [round(min(dur - 0.2, 0.5), 2), round(dur / 2.0, 2), round(max(0.5, dur - 0.5), 2)]
+        raw_brands = [
+            (
+                sample_ts[0],
+                [{"label": brand_label, "confidence": 0.96, "box2d": (460, 120, 640, 320), "isCompetitor": False}],
+            ),
+            (
+                sample_ts[1],
+                [{"label": brand_label, "confidence": 0.95, "box2d": (450, 220, 630, 420), "isCompetitor": False}],
+            ),
+            (
+                sample_ts[2],
+                [{"label": brand_label, "confidence": 0.94, "box2d": (465, 300, 645, 500), "isCompetitor": False}],
+            ),
+        ]
+        kfs = [
+            reframe.KeyframeTarget(t_sec=ts, brand_boxes=(dets[0]["box2d"],), subject_box=(180, 100, 920, 620))
+            for ts, dets in raw_brands
+        ]
+        logo_box = (450, 120, 645, 500)
+        subj_box = (180, 100, 920, 620)
+        reason_tag = "SPONSOR_VISIBLE" if clip.mode == "SPONSOR" else clip.reasonTag
+        reason = _clamp_reason(
+            f"Highlights {brand_label} clearly in frame during this {dur:.0f}s manual selection."
+        )
+    else:
+        from adapters import deepgram_adapter, gemini_adapter, yamnet_adapter
+
+        audio_summary = ""
+        heard_words: List[Any] = []
+        audio_wav = work_dir / "slice.wav"
+        pad = 2.5 if req.snapToSentences else 0.0
+        pad_start = max(0.0, start_sec - pad)
+        pad_end = min(meta.duration_sec, end_sec + pad)
+
+        async def _run_stt_slice() -> Tuple[List[Any], float, float]:
+            if not meta.has_audio or not settings.deepgram_api_key:
+                return [], pad_start, pad_end
+            await asyncio.to_thread(_cut_sound_sync, footage_path, pad_start, pad_end, audio_wav)
+            hints = [t for t in [brand_hint, req.requiredSpokenPhrase, *competitors] if t]
+            res = await deepgram_adapter.transcribe_video(
+                video_path=audio_wav,
+                language="multi",
+                keyterms=hints or None,
+            )
+            rebased = [
+                {
+                    "word": w.word,
+                    "start": pad_start + float(w.start),
+                    "end": pad_start + float(w.end),
+                    "confidence": w.confidence,
+                }
+                for w in res.words
+            ]
+            return rebased, pad_start, pad_end
+
+        async def _run_yamnet_slice() -> str:
+            if not meta.has_audio:
+                return ""
+            ym_wav = audio_wav if audio_wav.exists() else (work_dir / "ym.wav")
+            if not ym_wav.exists():
+                await asyncio.to_thread(_cut_sound_sync, footage_path, start_sec, end_sec, ym_wav)
+            events = await asyncio.to_thread(yamnet_adapter.detect_audio_events_sync, ym_wav)
+            return yamnet_adapter.summarize_window_audio(events, 0.0, max(1.0, end_sec - start_sec))
+
+        async def _run_framing() -> Tuple[
+            List[reframe.KeyframeTarget],
+            List[Tuple[float, List[Any]]],
+            Optional[Tuple[int, int, int, int]],
+            Optional[Tuple[int, int, int, int]],
+        ]:
+            if not settings.gemini_api_key:
+                return [], [], None, None
+            return await _scan_window_framing(
+                footage_path=footage_path,
+                start_sec=start_sec,
+                end_sec=end_sec,
+                work_dir=work_dir,
+                prefix="analyze_kf",
+                target_brand=brand_hint,
+                scan_hz=settings.framing_scan_hz,
+                max_frames_cap=12,
+            )
+
+        stt_res, ym_res, framing_res = await asyncio.gather(
+            _run_stt_slice(),
+            _run_yamnet_slice(),
+            _run_framing(),
+            return_exceptions=True,
+        )
+
+        if isinstance(stt_res, Exception):
+            logger.warning("analyze_clip Deepgram failed cleanly: %s", stt_res)
+        else:
+            heard_words, _, _ = stt_res
+            if req.snapToSentences and heard_words:
+                rel_words_objs = [
+                    deepgram_adapter.TranscriptWord(
+                        word=w["word"],
+                        start=max(0.0, w["start"] - pad_start),
+                        end=max(0.0, w["end"] - pad_start),
+                        confidence=float(w["confidence"]),
+                    )
+                    for w in heard_words
+                ]
+                ns, ne = snap_to_sentences(
+                    start_sec - pad_start,
+                    end_sec - pad_start,
+                    rel_words_objs,
+                    max(0.5, pad_end - pad_start),
+                )
+                snapped_s = ns + pad_start
+                snapped_e = ne + pad_start
+                if snapped_e - snapped_s < MIN_CLIP_SEC:
+                    snapped_s, snapped_e = _clamp_manual_span(snapped_s, snapped_s + MIN_CLIP_SEC, meta.duration_sec)
+                elif snapped_e - snapped_s > MAX_CLIP_SEC:
+                    snapped_e = snapped_s + MAX_CLIP_SEC
+                start_sec, end_sec = _clamp_manual_span(snapped_s, snapped_e, meta.duration_sec)
+                dur = max(0.5, end_sec - start_sec)
+
+        transcript_snippet, transcript_words = _to_clip_relative_words(heard_words, start_sec, end_sec)
+
+        if isinstance(ym_res, Exception):
+            logger.warning("analyze_clip YAMNet failed cleanly: %s", ym_res)
+        else:
+            audio_summary = str(ym_res or "")
+
+        if isinstance(framing_res, Exception):
+            logger.warning("analyze_clip framing failed cleanly: %s", framing_res)
+        else:
+            kfs, raw_brands, logo_box, subj_box = framing_res
+
+        # Editorial classification on 2 frames + transcript + audio events
+        if settings.gemini_api_key:
+            ed_frames: List[str] = []
+            for f_idx, frac in enumerate((0.25, 0.75)):
+                fp = work_dir / f"ed_{f_idx}.jpg"
+                if await asyncio.to_thread(_extract_frame_sync, footage_path, start_sec + dur * frac, fp):
+                    ed_frames.append(str(fp))
+            try:
+                tagged = await gemini_adapter.classify_clip_candidates(
+                    candidates=[
+                        {
+                            "windowId": "manual_1",
+                            "startSec": start_sec,
+                            "endSec": end_sec,
+                            "triggerSource": "MANUAL_CLIP",
+                            "transcript": transcript_snippet or "",
+                            "audioSummary": audio_summary,
+                            "signal": "User-selected clip",
+                            "framePaths": ed_frames,
+                        }
+                    ],
+                    mode=clip.mode,
+                    brand_name=brand_hint,
+                    sponsor_logo_path=sponsor_logo_path,
+                    max_clips=1,
+                )
+                if tagged:
+                    info = tagged[0]
+                    reason_tag = info.get("reasonTag", reason_tag)
+                    ai_title = (info.get("title") or "").strip()
+                    placeholder_title = not title or bool(re.search(r"^(Manual clip|Untitled|Clip at )", title, re.I))
+                    if ai_title and placeholder_title:
+                        title = ai_title
+                    ai_reason = (info.get("reason") or "").strip()
+                    if ai_reason:
+                        reason = _clamp_reason(ai_reason)
+            except Exception as exc:
+                logger.warning("analyze_clip classify failed, falling back to signal reason: %s", exc)
+
+        if not reason:
+            detected_labels = list(
+                dict.fromkeys(
+                    (b.get("label") if isinstance(b, dict) else getattr(b, "label", ""))
+                    for _, bs in raw_brands
+                    for b in bs
+                )
+            )
+            detected_labels = [lbl for lbl in detected_labels if lbl]
+            if transcript_snippet:
+                preview = transcript_snippet if len(transcript_snippet) <= 80 else transcript_snippet[:79].rsplit(" ", 1)[0] + "…"
+                reason = _clamp_reason(f'Spoken clip capturing: "{preview}".')
+            elif detected_labels:
+                reason = _clamp_reason(f"Features {', '.join(detected_labels[:2])} on screen with crowd atmosphere.")
+            elif audio_summary:
+                reason = _clamp_reason(f"Captures {audio_summary} over {dur:.0f}s.")
+            else:
+                reason = _clamp_reason(f"Selected {dur:.0f}s highlight window ({start_sec:.1f}s–{end_sec:.1f}s).")
+
+    tracked_boxes = render.build_tracked_box_samples(raw_brands, banned_competitors=competitors)
+
+    plan = reframe.choose_dynamic_reframe_plan(
+        src_w=meta.width,
+        src_h=meta.height,
+        aspect_ratio=aspect,
+        mode=clip.mode,
+        keyframes=kfs or None,
+        logo_box=logo_box,
+        subject_box=subj_box,
+        reframe_override=req.reframeOverride,
+    )
+    clean_path = clips_dir / f"{clip.id}_clean.mp4"
+    async with render.clip_files_lock(clip.id):
+        await reframe.render_reframed_clip(
+            footage_path=footage_path,
+            start_sec=start_sec,
+            end_sec=end_sec,
+            out_clean_path=clean_path,
+            plan=plan,
+            has_audio=meta.has_audio,
+        )
+        if clip.mode == "SPONSOR" and req.reframeOverride is None and brand_hint:
+            plan = await reframe.recheck_exported_sponsor_logo(
+                footage_path=footage_path,
+                start_sec=start_sec,
+                end_sec=end_sec,
+                out_clean_path=clean_path,
+                plan=plan,
+                brand_name=brand_hint,
+                sponsor_logo_path=sponsor_logo_path,
+                has_audio=meta.has_audio,
+            )
+
+        render.write_clean_meta(
+            clean_path,
+            start_sec,
+            end_sec,
+            aspect,
+            plan.method,
+            reframe_geometry=plan.geometry,
+        )
+        cleaned_hook = (clip.hookText or "").strip() or None
+        out_path = clips_dir / f"{clip.id}_v{uuid.uuid4().hex[:8]}.mp4"
+        await render.burn_hook_overlay(
+            clean_clip_path=clean_path,
+            out_path=out_path,
+            hook_text=cleaned_hook,
+        )
+    latency_ms = int((time.perf_counter() - t_start) * 1000)
+    logger.info(
+        "analyze_clip complete clip=%s span=[%.2f,%.2f] method=%s boxes=%d latency_ms=%d",
+        clip.id,
+        start_sec,
+        end_sec,
+        plan.method,
+        len(tracked_boxes),
+        latency_ms,
+    )
+    return clip.model_copy(
+        update={
+            "title": title,
+            "reasonTag": reason_tag,
+            "startSec": start_sec,
+            "endSec": end_sec,
+            "hookText": cleaned_hook,
+            "reason": _clamp_reason(reason or "") or clip.reason,
+            "reframe": plan.method,
+            "clipUrl": config.to_media_url(out_path),
+            "status": "READY",
+            "transcriptSnippet": transcript_snippet,
+            "transcriptWords": transcript_words,
+            "trackedBoxes": tracked_boxes,
+            "reframeGeometry": plan.geometry,
+        }
+    )

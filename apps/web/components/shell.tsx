@@ -22,6 +22,7 @@ const LINKS = {
     { href: "/brand/discovery", label: "Discovery", icon: Compass },
     { href: "/brand/clips", label: "Clip Studio", icon: FilmSlate },
     { href: "/brand/events/new", label: "New event", icon: Plus },
+    { href: "/brand/wallet", label: "Wallet", icon: Wallet },
     { href: "/brand/analytics", label: "Analytics", icon: ChartBar },
   ],
   INFLUENCER: [
@@ -30,6 +31,9 @@ const LINKS = {
     { href: "/influencer/videos", label: "My videos", icon: FilmSlate },
     { href: "/influencer/wallet", label: "Wallet", icon: Wallet },
     { href: "/influencer/analytics", label: "Analytics", icon: ChartBar },
+  ],
+  ADMIN: [
+    { href: "/admin", label: "Platform", icon: ChartBar },
   ],
 };
 

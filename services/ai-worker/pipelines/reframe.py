@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
 import config
-from contracts.schemas import AspectRatio, ClipMode, ReframeMethod
+from contracts.schemas import AspectRatio, ClipMode, CropKeyframe, ReframeGeometry, ReframeMethod
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +30,25 @@ class ReframePlan:
     dst_w: int
     dst_h: int
     crop_box_px: Optional[Tuple[int, int, int, int]] = None  # (x, y, w, h) in source pixels
+    geometry: Optional[ReframeGeometry] = None
+
+
+def _build_geometry(
+    src_w: int,
+    src_h: int,
+    dst_w: int,
+    dst_h: int,
+    method: ReframeMethod,
+    crop_track: Sequence[CropKeyframe] = (),
+) -> ReframeGeometry:
+    return ReframeGeometry(
+        srcWidth=max(1, int(src_w)),
+        srcHeight=max(1, int(src_h)),
+        dstWidth=max(1, int(dst_w)),
+        dstHeight=max(1, int(dst_h)),
+        method=method,
+        cropTrack=list(crop_track),
+    )
 
 
 @dataclass(frozen=True)
@@ -123,10 +142,38 @@ def choose_reframe_plan(
     mode: ClipMode = "HIGHLIGHTS",
     logo_box: Optional[Sequence[int]] = None,
     subject_box: Optional[Sequence[int]] = None,
+    reframe_override: Optional[ReframeMethod] = None,
 ) -> ReframePlan:
     """Choose static crop or fit-with-blur plan keeping target logo/subject visible."""
     dst_w, dst_h = target_dimensions(aspect_ratio)
     crop_w, crop_h = _compute_crop_size(src_w, src_h, dst_w, dst_h)
+
+    if reframe_override == "FIT_BLUR_PAD":
+        return ReframePlan(
+            method="FIT_BLUR_PAD",
+            filter_spec=build_fit_with_blur_filter(dst_w, dst_h),
+            uses_filter_complex=True,
+            dst_w=dst_w,
+            dst_h=dst_h,
+            crop_box_px=None,
+            geometry=_build_geometry(src_w, src_h, dst_w, dst_h, "FIT_BLUR_PAD"),
+        )
+
+    if reframe_override == "CENTER_CROP":
+        center_vf, crop_px = build_center_crop_filter(src_w, src_h, dst_w, dst_h)
+        cx, cy, cw, ch = crop_px
+        return ReframePlan(
+            method="CENTER_CROP",
+            filter_spec=center_vf,
+            uses_filter_complex=False,
+            dst_w=dst_w,
+            dst_h=dst_h,
+            crop_box_px=crop_px,
+            geometry=_build_geometry(
+                src_w, src_h, dst_w, dst_h, "CENTER_CROP",
+                [CropKeyframe(tSec=0.0, x=float(cx), y=float(cy), w=float(cw), h=float(ch))],
+            ),
+        )
 
     if logo_box is not None and len(logo_box) == 4:
         lx1, ly1, lx2, ly2 = _norm_box_to_pixels(logo_box, src_w, src_h, pad_frac=0.08)
@@ -150,6 +197,10 @@ def choose_reframe_plan(
                     dst_w=dst_w,
                     dst_h=dst_h,
                     crop_box_px=(cx, cy, crop_w, crop_h),
+                    geometry=_build_geometry(
+                        src_w, src_h, dst_w, dst_h, "LOGO_AWARE_CROP",
+                        [CropKeyframe(tSec=0.0, x=float(cx), y=float(cy), w=float(crop_w), h=float(crop_h))],
+                    ),
                 )
         # Cropping to 9:16 would clip the logo -> preserve entire frame with blurred padding
         return ReframePlan(
@@ -159,6 +210,7 @@ def choose_reframe_plan(
             dst_w=dst_w,
             dst_h=dst_h,
             crop_box_px=None,
+            geometry=_build_geometry(src_w, src_h, dst_w, dst_h, "FIT_BLUR_PAD"),
         )
 
     if subject_box is not None and len(subject_box) == 4:
@@ -171,6 +223,7 @@ def choose_reframe_plan(
                 dst_w=dst_w,
                 dst_h=dst_h,
                 crop_box_px=None,
+                geometry=_build_geometry(src_w, src_h, dst_w, dst_h, "FIT_BLUR_PAD"),
             )
         cx = max(0, min(src_w - crop_w, (sx1 + sx2) // 2 - crop_w // 2))
         cy = max(0, min(src_h - crop_h, (sy1 + sy2) // 2 - crop_h // 2))
@@ -181,9 +234,14 @@ def choose_reframe_plan(
             dst_w=dst_w,
             dst_h=dst_h,
             crop_box_px=(cx, cy, crop_w, crop_h),
+            geometry=_build_geometry(
+                src_w, src_h, dst_w, dst_h, "SUBJECT_CROP",
+                [CropKeyframe(tSec=0.0, x=float(cx), y=float(cy), w=float(crop_w), h=float(crop_h))],
+            ),
         )
 
     center_vf, crop_px = build_center_crop_filter(src_w, src_h, dst_w, dst_h)
+    cx, cy, cw, ch = crop_px
     return ReframePlan(
         method="CENTER_CROP",
         filter_spec=center_vf,
@@ -191,6 +249,10 @@ def choose_reframe_plan(
         dst_w=dst_w,
         dst_h=dst_h,
         crop_box_px=crop_px,
+        geometry=_build_geometry(
+            src_w, src_h, dst_w, dst_h, "CENTER_CROP",
+            [CropKeyframe(tSec=0.0, x=float(cx), y=float(cy), w=float(cw), h=float(ch))],
+        ),
     )
 
 
@@ -275,9 +337,10 @@ def choose_dynamic_reframe_plan(
     keyframes: Optional[Sequence[KeyframeTarget]] = None,
     logo_box: Optional[Sequence[int]] = None,
     subject_box: Optional[Sequence[int]] = None,
+    reframe_override: Optional[ReframeMethod] = None,
 ) -> ReframePlan:
-    """Choose smooth pan-and-scan dynamic crop across 1Hz keyframes, or fit-with-blur when wide targets would be clipped."""
-    if not keyframes:
+    """Choose smooth pan-and-scan dynamic crop across keyframes, or fit-with-blur when wide targets would be clipped."""
+    if reframe_override in ("FIT_BLUR_PAD", "CENTER_CROP") or not keyframes:
         return choose_reframe_plan(
             src_w=src_w,
             src_h=src_h,
@@ -285,6 +348,7 @@ def choose_dynamic_reframe_plan(
             mode=mode,
             logo_box=logo_box,
             subject_box=subject_box,
+            reframe_override=reframe_override,
         )
 
     dst_w, dst_h = target_dimensions(aspect_ratio)
@@ -332,6 +396,7 @@ def choose_dynamic_reframe_plan(
                         dst_w=dst_w,
                         dst_h=dst_h,
                         crop_box_px=None,
+                        geometry=_build_geometry(src_w, src_h, dst_w, dst_h, "FIT_BLUR_PAD"),
                     )
                 cx = float((ux1 + ux2) // 2 - crop_w // 2)
                 cy = float((uy1 + uy2) // 2 - crop_h // 2)
@@ -349,6 +414,7 @@ def choose_dynamic_reframe_plan(
                         dst_w=dst_w,
                         dst_h=dst_h,
                         crop_box_px=None,
+                        geometry=_build_geometry(src_w, src_h, dst_w, dst_h, "FIT_BLUR_PAD"),
                     )
                 cx = float((ux1 + ux2) // 2 - crop_w // 2)
                 cy = float((uy1 + uy2) // 2 - crop_h // 2)
@@ -363,6 +429,7 @@ def choose_dynamic_reframe_plan(
                         dst_w=dst_w,
                         dst_h=dst_h,
                         crop_box_px=None,
+                        geometry=_build_geometry(src_w, src_h, dst_w, dst_h, "FIT_BLUR_PAD"),
                     )
                 cx = float((sx1 + sx2) // 2 - crop_w // 2)
                 cy = float((sy1 + sy2) // 2 - crop_h // 2)
@@ -390,6 +457,16 @@ def choose_dynamic_reframe_plan(
 
     first_x = max(0, min(max_x, int(round(smooth_x[0][1]))))
     first_y = max(0, min(max_y, int(round(smooth_y[0][1]))))
+    crop_track = [
+        CropKeyframe(
+            tSec=round(smooth_x[i][0], 3),
+            x=round(smooth_x[i][1], 2),
+            y=round(smooth_y[i][1], 2),
+            w=float(crop_w),
+            h=float(crop_h),
+        )
+        for i in range(len(smooth_x))
+    ]
     filter_spec = f"crop=w={crop_w}:h={crop_h}:x='{x_expr}':y='{y_expr}',scale={dst_w}:{dst_h}:flags=lanczos,setsar=1"
     return ReframePlan(
         method=method,
@@ -398,6 +475,7 @@ def choose_dynamic_reframe_plan(
         dst_w=dst_w,
         dst_h=dst_h,
         crop_box_px=(first_x, first_y, crop_w, crop_h),
+        geometry=_build_geometry(src_w, src_h, dst_w, dst_h, method, crop_track),
     )
 
 
@@ -542,6 +620,8 @@ async def recheck_exported_sponsor_logo(
             plan.method,
             out_clean_path.name,
         )
+        src_w = plan.geometry.srcWidth if plan.geometry else plan.dst_w
+        src_h = plan.geometry.srcHeight if plan.geometry else plan.dst_h
         fallback_plan = ReframePlan(
             method="FIT_BLUR_PAD",
             filter_spec=build_fit_with_blur_filter(plan.dst_w, plan.dst_h),
@@ -549,6 +629,7 @@ async def recheck_exported_sponsor_logo(
             dst_w=plan.dst_w,
             dst_h=plan.dst_h,
             crop_box_px=None,
+            geometry=_build_geometry(src_w, src_h, plan.dst_w, plan.dst_h, "FIT_BLUR_PAD"),
         )
         await render_reframed_clip(
             footage_path=footage_path,
