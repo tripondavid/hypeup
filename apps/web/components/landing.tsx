@@ -165,7 +165,7 @@ export function Landing() {
             <li><b>Creator:</b> Continue as Andrei → pick an event, send a short MP4 and watch the AI check it; Wallet and Analytics.</li>
             <li><b>HypeUp team:</b> <button type="button" className="text-button" disabled={busy} onClick={() => signIn(TEAM_ACCOUNT, "ADMIN")}>Open the platform view</button> → unit economics, funnel, benchmarks.</li>
           </ol>
-          <small>{jury.synthetic ? "Demo data is synthetic: every brand, creator and number in it is invented. " : ""}AI checks run in demo mode here (no paid AI calls). Real sign-in with Google, and TikTok / YouTube connections, work too.</small>
+          <small>{jury.synthetic ? "Demo data is synthetic: every brand, creator and number in it is invented. " : ""}Videos are checked by the real AI (Gemini and Deepgram). Sign-in with Google works for anyone. Connecting TikTok or YouTube works only for test accounts while our apps are in TikTok’s sandbox and Google’s testing mode, so we show it in the live demo.</small>
         </aside>}
         <div className="role-cards">
           <section className="role-card" id="brands" tabIndex={-1}>

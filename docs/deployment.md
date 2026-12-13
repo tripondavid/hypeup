@@ -27,7 +27,7 @@ Railway service variables (never in git):
 
 | Variable | Value |
 | --- | --- |
-| `MOCK_AI` | `true` until we decide to pay for real AI calls; then `false` with the keys below |
+| `MOCK_AI` | [2026-12-13 07:00] [@david] **`false` on Railway since 2026-12-13 06:28 UTC** (real Gemini and Deepgram calls for the jury demo; the keys below are set). The Dockerfile default stays `true`, so a deploy without keys never makes paid calls. Back to free mode: set `MOCK_AI=true` (one-minute restart). |
 | `GEMINI_API_KEY`, `GEMINI_MODEL`, `DEEPGRAM_API_KEY` | Only when `MOCK_AI=false` |
 | `PLATFORM_FEE_PCT` | `10` |
 | `API_TOKEN_SECRET` | A long random string (demo logins on a public URL must not use the default) |
@@ -117,3 +117,5 @@ Locally: put `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY` in the f
 | `EVENTS_PER_DAY` | `5` | New events per brand per 24 h |
 
 **Also needed (account owner):** in Clerk → Configure → Restrictions, make sign-up **invitation-only** or allowlist the team's emails, so strangers can't create accounts. **Still open before real users:** encrypted TikTok tokens, real rate limiting, an account-deletion route, private storage with expiring links for uploads.
+
+> [2026-12-13 07:00] [@david] **Public demo for the jury (2026-12-13):** `DEMO_LOGIN=true` (one-click demo accounts and a "Judging HypeUp?" guide on the landing page), `SYNTHETIC_DEMO=true` (fictional brands and creators, ids starting with `syn`), `PUBLIC_DOCS=false`, `MOCK_AI=false`. Risk: anyone with the link can trigger paid AI calls through the demo accounts (20 uploads a day per account, no overall cap yet). Afterwards: `DEMO_LOGIN=false`, and rotate the Gemini and Deepgram keys (they are readable by anyone with access to the Railway workspace). TikTok and YouTube connections only work for sandbox target users / Google test users.
