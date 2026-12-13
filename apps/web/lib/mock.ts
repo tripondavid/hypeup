@@ -86,6 +86,20 @@ export class MockApi implements Api {
     return this.query(() => TAG_WORDS.filter(([, words]) => words.test(text)).map(([tag]) => tag).slice(0, 6));
   }
 
+  // The offline demo has one or two brands, too few to say what a niche usually pays.
+  async priceGuide(tags: Tag[]) {
+    // Frozen, simulated middle halves from hypeup-demo.db. Live mode queries the price API.
+    if (!tags.includes("tech")) return { creators: [] };
+    return {
+      niche: "tech" as const, events: {lowEur:110, highEur:205, samples:41, brands:11},
+      creators: [
+        { minFollowers:1000, maxFollowers:9999, market:{offerUsd:150,askUsd:450}, accepted:{lowEur:130, highEur:195, samples:73, brands:11} },
+        { minFollowers:10000, maxFollowers:49999, market:{offerUsd:200,askUsd:500}, accepted:{lowEur:160, highEur:220, samples:132, brands:11} },
+        { minFollowers:50000, maxFollowers:249999, market:{offerUsd:650,askUsd:1500}, accepted:{lowEur:415, highEur:735, samples:36, brands:11} },
+      ],
+    };
+  }
+
   async createCampaign(logo: File, data: NewCampaign) {
     if (Date.parse(data.endsAt) <= this.now()) throw new ApiError(400, "BAD_REQUEST", "The end date must be in the future.");
     const logoUrl = await saveMedia(logo);

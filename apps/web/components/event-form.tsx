@@ -7,7 +7,10 @@ import { TAGS, type Tag } from "@contracts/types";
 import { api, type NewCampaign } from "@/lib/api";
 import { cents, eur } from "@/lib/format";
 import { useAction } from "@/lib/hooks";
+import { draftTopics } from "@/lib/dot";
+import { Dot } from "./dot";
 import { bannerFile } from "./event-list";
+import { PricesBySize, usePriceGuide } from "./price-tip";
 import { draftBudget, MAX_RULES, newDraft, RuleChecks, RuleMoney, RuleName, toRule, type RuleDraft } from "./rule-editor";
 import { useAccount } from "./shell";
 
@@ -32,9 +35,13 @@ export function EventForm() {
   const [brandName, setBrandName] = useState(brand);
   const [rules, setRules] = useState([newDraft(0, brand)]);
   const { busy, message, run } = useAction();
+  const guide = usePriceGuide(tags);
   const budget = cents(rules.reduce((sum, rule) => sum + draftBudget(rule), 0));
   // Most events have one rule, so its name and the word "rule" only show up once there are more.
   const several = rules.length > 1;
+  const videos = rules.reduce((sum, rule) => sum + (rule.videos || 0), 0);
+  const draft = { price: rules.every(r => r.price > 0 && r.videos > 0) ? cents(budget / videos) : 0,
+    videos, total: budget, multiple: several };
   const change = (next: RuleDraft) => setRules(old => old.map(rule => rule.key === next.key ? next : rule));
 
   // Suggestions follow the text, once the brand pauses typing. Failing to suggest never blocks the form.
@@ -86,7 +93,7 @@ export function EventForm() {
     });
   }
 
-  return <form className="split" onSubmit={submit}>
+  return <><form className="split" onSubmit={submit}>
     <div className="stack">
       <section className="panel stack">
         <h2>The event</h2>
@@ -141,6 +148,7 @@ export function EventForm() {
       {several ? <ul className="rule-budgets">{rules.map((rule, index) => <li key={rule.key}>
         <span>{rule.name || `Rule ${index + 1}`} <span className="muted">{rule.videos || 0} × {eur(rule.price || 0)}</span></span><strong>{eur(draftBudget(rule))}</strong>
       </li>)}</ul> : <RuleMoney draft={rules[0]} onChange={change} />}
+      <PricesBySize guide={guide} />
       <div className="fields">
         <label>Videos per influencer<input type="number" name="perInfluencer" min={1} defaultValue={1} required /><small>The most each one can be paid for{several && ", for each rule"}.</small></label>
         <label>End date<input type="date" name="ends" min={dateIn(1)} defaultValue={dateIn(14)} required /></label>
@@ -151,5 +159,7 @@ export function EventForm() {
       <button className="button primary" disabled={busy}>{busy ? "Creating…" : `Create event and hold ${eur(budget)}`}</button>
       <p className="muted">Payments are simulated in this version.</p>
     </section>
-  </form>;
+  </form>
+  <Dot topics={draftTopics(guide, draft)} draft={draft} guide={guide} scope={{ tags: guide?.niche ? [guide.niche] : tags }} />
+  </>;
 }

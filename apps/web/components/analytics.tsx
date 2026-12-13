@@ -8,6 +8,7 @@ import { count, eur } from "@/lib/format";
 import { useLoad } from "@/lib/hooks";
 import { MoneyChart, VideosChart } from "./charts";
 import { Waiting } from "./ui";
+import { Dot } from "./dot";
 
 type Stat = [label: string, value: string, hint?: string];
 
@@ -68,6 +69,7 @@ export function BrandAnalyticsScreen() {
   return <>
     <Header />
     {filters}
+    <Dot scope={filter} />
     <section className="panel chart-row">
       <VideosChart points={data.timeline} />
       <MoneyChart points={data.timeline} title="Spent per day" />

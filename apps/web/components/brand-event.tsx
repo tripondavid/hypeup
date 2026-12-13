@@ -10,10 +10,14 @@ import { ApiError } from "@/lib/errors";
 import { eventRules, freeMoney, ruleOf } from "@/lib/event-rules";
 import { cents, count, day, eur, moment, percent, PLATFORM, submissionState } from "@/lib/format";
 import { useAction, useLoad } from "@/lib/hooks";
+import { offerTip } from "@/lib/price-tips";
+import { draftTopics } from "@/lib/dot";
+import { Dot, EventDot } from "./dot";
 import { describeRules } from "@/lib/rules";
 import { ChangeCover, EventCover } from "./event-list";
 import { TopUpDialog } from "./top-up";
 import { ClipsTab } from "./clips";
+import { PriceHint, usePriceGuide } from "./price-tip";
 import { draftBudget, MAX_RULES, newDraft, RuleChecks, RuleMoney, RuleName, toRule } from "./rule-editor";
 import { RecheckViews } from "./scorecard";
 import { Avatar, Back, Badge, Dialog, EventLogo, Ledger, Video, Waiting, useMedia } from "./ui";
@@ -79,6 +83,7 @@ export function BrandEvent({ id }: { id: string }) {
     </div>
     {toppingUp && <TopUpDialog event={event} amount={missing || undefined} ruleId={short?.id} onClose={() => setToppingUp(false)} onDone={reload} />}
     {addingRule && <AddRuleDialog event={event} onClose={() => setAddingRule(false)} onDone={reload} />}
+    {tab !== "clips" && <EventDot campaigns={[event]} videos={submissions} />}
   </>;
 }
 
@@ -202,6 +207,7 @@ function OfferDialog({ event, influencer, onClose, onChange }: { event: Campaign
   const rules = eventRules(event);
   const [ruleId, setRuleId] = useState<string>();
   const [price, setPrice] = useState(event.payoutPerVideoEur);
+  const guide = usePriceGuide(event.tags);
   const { busy, error, message, run, clear } = useAction();
   const short = error instanceof ApiError && error.code === "BUDGET_EXHAUSTED"
     ? { free: Number(error.details.freeEur ?? 0), needed: Number(error.details.neededEur ?? price) } : null;
@@ -212,6 +218,7 @@ function OfferDialog({ event, influencer, onClose, onChange }: { event: Campaign
     onClose();
   });
   const gap = short && cents(short.needed - short.free);
+  const draft = { price, videos: 1, followers: influencer.followers, free: freeMoney(ruleOf(event, ruleId)) };
   return <Dialog title={`Offer for ${influencer.handle}`} onClose={onClose}>
     <form className="stack" onSubmit={submit => { submit.preventDefault(); send(); }}>
       {rules.length > 1 && <label>Rule<select value={ruleId ?? ""} onChange={change => {
@@ -220,6 +227,12 @@ function OfferDialog({ event, influencer, onClose, onChange }: { event: Campaign
       }}>{rules.map(rule => <option key={rule.id ?? ""} value={rule.id ?? ""}>{rule.name} · {eur(rule.payoutPerVideoEur)}</option>)}</select></label>}
       <label>Price for the video, €<input type="number" min={1} step="0.01" value={price || ""} onChange={change => { setPrice(change.target.valueAsNumber); clear(); }} required autoFocus />
         <small>{eur(freeMoney(ruleOf(event, ruleId)))} of {rules.length > 1 ? "this rule’s" : "the"} budget is free. The price is set aside until the video is paid, or the offer is declined or withdrawn.</small></label>
+      <Dot inline topics={draftTopics(guide, draft)} draft={draft} guide={guide}
+        scope={{ campaignId: event.id, tags: guide?.niche ? [guide.niche] : event.tags, followers: influencer.followers }} />
+      <PriceHint price={price} tipFor={value => {
+        const tip = offerTip(guide, influencer.followers, value);
+        return tip?.source ? tip : undefined;
+      }} />
       <label>Message<textarea rows={3} value={text} onChange={change => setText(change.target.value)} maxLength={1000} required /></label>
       {short && gap ? <div className="notice" role="alert">
         <span><strong>Budget used up</strong>{eur(short.free)} left, this needs {eur(short.needed)}.</span>

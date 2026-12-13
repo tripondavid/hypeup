@@ -8,6 +8,7 @@ import { useLoad } from "@/lib/hooks";
 import { Filters, periodNote, Reasons, Stats } from "./analytics";
 import { MoneyChart, VideosChart } from "./charts";
 import { Waiting } from "./ui";
+import { Dot } from "./dot";
 
 /** HypeUp team → Platform: the whole marketplace, its revenue, quality, niches and the data HypeUp holds. */
 export function PlatformScreen() {
@@ -21,6 +22,7 @@ export function PlatformScreen() {
   return <>
     {header}
     {filters}
+    <Dot scope={{ team: true, days: filter.days }} />
     <section className="panel chart-row">
       <VideosChart points={p.timeline} />
       <MoneyChart points={p.timeline} title="Platform fees per day" />

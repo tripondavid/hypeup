@@ -8,6 +8,7 @@ import { api, isMock } from "@/lib/api";
 import { cents, count, eur, moment, percent, PLATFORM } from "@/lib/format";
 import { useLoad } from "@/lib/hooks";
 import { EventList } from "./event-list";
+import { Dot, EventDot } from "./dot";
 import { Waiting } from "./ui";
 
 export function BrandEvents() {
@@ -23,6 +24,7 @@ export function BrandEvents() {
       <p>Create your first event to start getting videos.</p>
       <Link className="button primary" href="/brand/events/new">New event</Link>
     </div>}
+    {events?.length === 0 && <Dot />}
   </>;
 }
 
@@ -80,7 +82,8 @@ function Overview({ events }: { events: Campaign[] }) {
       </li>)}</ul>
     </section>}
   </section>
-  <EventList events={events} counts={data?.counts} /></>;
+  <EventList events={events} counts={data?.counts} />
+  {data && !data.missing ? <EventDot campaigns={events} videos={data.videos} overview /> : <Dot />}</>;
 }
 
 function Performance({ videos }: { videos: Submission[] }) {

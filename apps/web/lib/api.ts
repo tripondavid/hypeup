@@ -1,6 +1,6 @@
 import type {
   AspectRatio, BlindOffer, BrandAnalytics, Campaign, CampaignRules, ClipMode, ClipVisibility, EventClip, EventRule, Footage,
-  AuditScorecard, Influencer, InfluencerAnalytics, LedgerEntry, PlatformAnalytics, ReframeMethod, SocialPlatform, Submission,
+  AuditScorecard, Influencer, InfluencerAnalytics, LedgerEntry, PlatformAnalytics, PriceGuide, ReframeMethod, SocialPlatform, Submission,
   SuggestedInfluencer, Tag, User,
 } from "@contracts/types";
 import { ApiError } from "./errors";
@@ -54,6 +54,8 @@ export interface Api {
   login(userId: string): Promise<{ token: string; user: User }>;
   me(): Promise<{ user: User; influencer?: Influencer }>;
   suggestTags(input: { title: string; description: string; targetAudience?: string }): Promise<Tag[]>;
+  /** What other brands in the niche usually pay. */
+  priceGuide(tags: Tag[]): Promise<PriceGuide>;
   createCampaign(logo: File, data: NewCampaign): Promise<Campaign>;
   campaigns(mine?: boolean): Promise<Campaign[]>;
   campaign(id: string): Promise<Campaign>;
@@ -196,6 +198,7 @@ const httpApi: Api = {
   login: userId => call("POST", "/auth/login", { userId }),
   me: () => call("GET", "/me"),
   suggestTags: async input => (await call<{ tags: Tag[] }>("POST", "/suggestions/tags", input)).tags,
+  priceGuide: tags => call("GET", `/suggestions/prices?${new URLSearchParams(tags.map(tag => ["tag", tag]))}`),
   createCampaign: (logo, data) => call("POST", "/campaigns", upload("logo", logo, data)),
   campaigns: mine => call("GET", mine ? "/campaigns?mine=true" : "/campaigns"),
   campaign: key => call("GET", `/campaigns/${id(key)}`),

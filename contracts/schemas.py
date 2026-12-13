@@ -771,3 +771,31 @@ class SuggestedInfluencer(BaseModel):
     score: Ratio
     reasons: List[str]  # e.g. ["3 of 4 tags", "Bucharest", "6.1% engagement"]
     verified: List[VerifiedAccount] = Field(default_factory=list)  # connected TikTok / YouTube, shown to brands
+
+
+class PriceRange(BaseModel):
+    """The middle half of what several other brands paid per video. Only given with enough events or offers behind it."""
+    lowEur: Eur
+    highEur: Eur
+    samples: Count  # events or accepted offers
+    brands: Count
+
+
+class MarketPrice(BaseModel):
+    """Published typical prices for one video, in US dollars, mostly US deals (apps/api/hypeup_api/prices.py)."""
+    offerUsd: Count
+    askUsd: Count
+
+
+class CreatorPrices(BaseModel):
+    """Prices for creators of one size."""
+    minFollowers: Count
+    maxFollowers: Optional[Count] = None  # unset = no upper limit
+    accepted: Optional[PriceRange] = None  # offers these creators accepted in the niche
+    market: MarketPrice
+
+
+class PriceGuide(BaseModel):
+    niche: Optional[Tag] = None  # the tag compared with; unset = not enough events from other brands
+    events: Optional[PriceRange] = None
+    creators: List[CreatorPrices]  # smallest first

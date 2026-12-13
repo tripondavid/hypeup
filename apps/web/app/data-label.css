@@ -1,0 +1,9 @@
+.data-label {
+  margin: 0;
+  padding: 4px 12px;
+  background: #172437;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+}

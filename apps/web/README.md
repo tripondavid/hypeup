@@ -12,6 +12,12 @@ npm run dev      # http://localhost:3000
 
 `npm run check` type-checks, `npm test` tests the offline mode's money rules, `npm run build` builds for production.
 
+## Main site with simulated marketplace data
+
+[2026-12-13 09:12] [@dorianpop1512@gmail.com] HypeUp currently opens directly on the simulated marketplace. Prepare `hypeup-site.db` once with `PYTHONPATH=.:apps/api python -m hypeup_api.demo_data --out hypeup-site.db` from the repo root. Keep that database on persistent storage so site restarts preserve activity. The generator replaces its output file, so use a new filename if you want to prepare a fresh dataset without losing the current one.
+
+[2026-12-13 09:12] [@dorianpop1512@gmail.com] Set `DATABASE_URL=sqlite:///./hypeup-site.db` for the API. Build and start the web app with `NEXT_PUBLIC_USE_MOCK=false`, `NEXT_PUBLIC_API_URL` set to the marketplace API, and `NEXT_PUBLIC_DATA_LABEL=Simulated data`. For local use, the repo-root `.env` can hold those settings. Dot reads the same marketplace as the dashboards. Configure its OpenRouter key on the server.
+
 ## Offline or real api
 
 [2026-12-12 14:00] [@dorianpop1512@gmail.com] Set this in the repo-root `.env`, then restart the web app:
